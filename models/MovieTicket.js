@@ -6,7 +6,7 @@ const movieTicketSchema = new mongoose.Schema({
         ref: "User",
         required: true
     },
-    requesterUsername: {
+    requestedByUsername: {
         type: String,
         required: true,
         trim: true
@@ -43,6 +43,11 @@ const movieTicketSchema = new mongoose.Schema({
         default: "",
         trim: true
     },
+    searchQuery: {
+        type: String,
+        default: "",
+        trim: true
+    },
     status: {
         type: String,
         enum: ["pending", "approved", "rejected"],
@@ -56,6 +61,11 @@ const movieTicketSchema = new mongoose.Schema({
     reviewedBy: {
         type: mongoose.Schema.Types.ObjectId,
         ref: "User"
+    },
+    reviewedByUsername: {
+        type: String,
+        default: "",
+        trim: true
     },
     reviewedAt: Date,
     createdMovieId: {

@@ -12,11 +12,17 @@ function resolveModel(rawModel) {
     return trimmed.replace(/^models\//i, "");
 }
 
+function stripSurroundingQuotes(value) {
+    const s = typeof value === "string" ? value.trim() : "";
+    if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+        return s.slice(1, -1).trim();
+    }
+    return s;
+}
+
 function getGeminiConfig() {
-    const apiKey = typeof process.env.GEMINI_API_KEY === "string"
-        ? process.env.GEMINI_API_KEY.trim()
-        : "";
-    const model = resolveModel(process.env.GEMINI_MODEL);
+    const apiKey = stripSurroundingQuotes(process.env.GEMINI_API_KEY);
+    const model = resolveModel(stripSurroundingQuotes(process.env.GEMINI_MODEL));
     return { apiKey, model };
 }
 

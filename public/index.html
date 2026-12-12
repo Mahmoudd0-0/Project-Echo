@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Project Echo</title>
+  <link rel="icon" type="image/png" href="logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="wrap">
+      <div class="brand"><img class="brand-logo" src="logo.png" alt="Project Echo logo">Project Echo</div>
+      <nav class="tabs" id="navTabs" aria-label="Pages" hidden>
+        <a href="#admin" data-view="admin" id="adminTab" hidden>Admin Dashboard <span class="count count-warn" id="cInbox" hidden>0</span></a>
+        <a href="#films" data-view="films">Films</a>
+        <a href="#watchlist" data-view="watchlist">Watchlist <span class="count" id="cWl">0</span></a>
+        <a href="#watched" data-view="watched">Watched <span class="count" id="cWd">0</span></a>
+        <a href="#recommendations" data-view="recommendations">Recommendations</a>
+      </nav>
+      <div class="account" id="accountBar" hidden>
+        <span class="admin-pill" id="adminBadge" hidden>Admin</span>
+        <span class="account-name" id="accountName"></span>
+        <button class="logout-btn" id="logoutBtn" type="button">Log out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="auth-wrap" id="authSection" hidden>
+      <div class="auth-card">
+        <div class="auth-switch" role="tablist" aria-label="Account mode">
+          <button type="button" class="auth-tab" id="tabLogin" data-mode="login" role="tab" aria-selected="true">Sign in</button>
+          <button type="button" class="auth-tab" id="tabRegister" data-mode="register" role="tab" aria-selected="false">Create account</button>
+        </div>
+        <h1 id="authTitle">Sign in to Project Echo</h1>
+        <p class="auth-sub" id="authSub">Your watchlist and watched films are saved to your account.</p>
+        <form id="authForm" novalidate>
+          <div class="field">
+            <label for="authUser">Username</label>
+            <input id="authUser" name="username" type="text" autocomplete="username" minlength="3" maxlength="30" required placeholder="e.g. cinephile">
+          </div>
+          <div class="field">
+            <label for="authPass">Password</label>
+            <input id="authPass" name="password" type="password" autocomplete="current-password" minlength="6" maxlength="128" required placeholder="At least 6 characters">
+          </div>
+          <div class="field" id="authConfirmRow" hidden>
+            <label for="authPassConfirm">Confirm password</label>
+            <input id="authPassConfirm" name="confirmPassword" type="password" autocomplete="new-password" minlength="6" maxlength="128" placeholder="Re-enter password">
+          </div>
+          <div class="auth-error" id="authError" role="alert" hidden></div>
+          <button class="auth-submit" id="authSubmit" type="submit">Sign in</button>
+        </form>
+      </div>
+    </section>
+
+    <section id="appSection" hidden>
+      <section class="intro" id="intro"></section>
+      <div class="catalog-toolbar" id="catalogToolbar" hidden>
+        <div class="catalog-search-wrap">
+          <input id="catalogSearch" type="search" placeholder="Search films by title, director, genre, or year…" aria-label="Search films">
+          <button type="button" class="btn-ghost btn-clear" id="catalogSearchClear" hidden>Clear</button>
+        </div>
+        <span class="catalog-match" id="catalogSearchCount" hidden></span>
+      </div>
+      <section class="grid" id="grid" aria-label="Films"></section>
+      <nav class="pager" id="pager" aria-label="Pagination" hidden></nav>
+
+      <section class="admin-panel" id="adminPanel" hidden aria-label="Admin Dashboard">
+        <div class="admin-head">
+          <div>
+            <h1>Admin Dashboard</h1>
+            <p>Review movie request tickets, add new films to the database, or remove existing films.</p>
+          </div>
+          <div class="admin-stat" id="adminTotal">0 films in database</div>
+        </div>
+
+        <section class="admin-card admin-inbox" aria-label="Admin Inbox">
+          <div class="inbox-head">
+            <div>
+              <h2>Admin Inbox <span class="inbox-badge" id="inboxPendingBadge" hidden>0 pending</span></h2>
+              <p class="admin-card-sub">Approve user-submitted movie tickets to add them to the catalog, edit their info, or reject them.</p>
+            </div>
+            <div class="inbox-controls">
+              <div class="inbox-filters" id="ticketFilters" role="tablist" aria-label="Filter movie tickets">
+                <button type="button" class="inbox-filter" data-filter="pending" aria-selected="true">Pending</button>
+                <button type="button" class="inbox-filter" data-filter="approved" aria-selected="false">Approved</button>
+                <button type="button" class="inbox-filter" data-filter="rejected" aria-selected="false">Rejected</button>
+                <button type="button" class="inbox-filter" data-filter="all" aria-selected="false">All</button>
+              </div>
+              <button type="button" class="btn-ghost" id="refreshTicketsBtn">Refresh</button>
+            </div>
+          </div>
+          <div class="ticket-list" id="adminTicketList">
+            <p class="selected-empty">Loading tickets…</p>
+          </div>
+        </section>
+
+        <div class="admin-grid">
+          <div class="admin-card">
+            <h2>Add a Movie</h2>
+            <p class="admin-card-sub">Fill in the film details below to publish it to the catalog.</p>
+            <form id="addMovieForm" novalidate>
+              <div class="field">
+                <label for="mTitle">Title *</label>
+                <input id="mTitle" name="title" type="text" required placeholder="e.g. Interstellar">
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="mDirector">Director</label>
+                  <input id="mDirector" name="director" type="text" placeholder="e.g. Christopher Nolan">
+                </div>
+                <div class="field">
+                  <label for="mYear">Release Year</label>
+                  <input id="mYear" name="release_year" type="number" min="1888" max="2100" placeholder="e.g. 2014">
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="mRuntime">Runtime (minutes)</label>
+                  <input id="mRuntime" name="runtime" type="number" min="1" max="1500" placeholder="e.g. 169">
+                </div>
+                <div class="field">
+                  <label for="mRating">Rating (0–10)</label>
+                  <input id="mRating" name="vote_average" type="number" min="0" max="10" step="0.1" placeholder="e.g. 8.4">
+                </div>
+              </div>
+              <div class="field">
+                <label for="mGenres">Genres (comma-separated)</label>
+                <input id="mGenres" name="genres" type="text" placeholder="e.g. Sci-Fi, Adventure, Drama">
+              </div>
+              <div class="field">
+                <label for="mPoster">Poster URL</label>
+                <input id="mPoster" name="poster_url" type="url" placeholder="https://... or /path.jpg">
+              </div>
+              <div class="field">
+                <label for="mOverview">Overview</label>
+                <textarea id="mOverview" name="overview" rows="3" placeholder="Short plot synopsis..."></textarea>
+              </div>
+              <div class="auth-error" id="addMovieError" role="alert" hidden></div>
+              <button class="auth-submit" id="addMovieSubmit" type="submit">Add movie to database</button>
+            </form>
+          </div>
+
+          <div class="admin-card">
+            <h2>Select &amp; Delete a Movie</h2>
+            <p class="admin-card-sub">Search or browse the database, click a movie to select it, then delete it.</p>
+
+            <div class="admin-search-bar">
+              <input id="adminSearch" type="search" placeholder="Search by title, director, or year…" aria-label="Search movies">
+              <span class="admin-match" id="adminMatchCount">0 matches</span>
+            </div>
+
+            <div class="selected-box" id="selectedMovieBox">
+              <p class="selected-empty">Select a movie from the list below to inspect or delete it.</p>
+            </div>
+
+            <div class="admin-list" id="adminMovieList" role="listbox" aria-label="Movies in database"></div>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <div class="modal-backdrop" id="ticketModal" hidden role="dialog" aria-modal="true" aria-labelledby="ticketModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="ticketModalTitle">Submit a Movie Ticket</h2>
+          <p class="admin-card-sub">Tell us about the movie you are looking for. Your request goes to the admin inbox.</p>
+        </div>
+        <button type="button" class="modal-close" id="ticketModalClose" aria-label="Close modal">×</button>
+      </div>
+      <form id="ticketForm" novalidate>
+        <div class="field">
+          <label for="tTitle">Movie Title *</label>
+          <input id="tTitle" name="title" type="text" required placeholder="e.g. Spirited Away">
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="tDirector">Director</label>
+            <input id="tDirector" name="director" type="text" placeholder="e.g. Hayao Miyazaki">
+          </div>
+          <div class="field">
+            <label for="tYear">Release Year</label>
+            <input id="tYear" name="release_year" type="number" min="1888" max="2100" placeholder="e.g. 2001">
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="tRuntime">Runtime (minutes)</label>
+            <input id="tRuntime" name="runtime" type="number" min="1" max="1500" placeholder="e.g. 125">
+          </div>
+          <div class="field">
+            <label for="tRating">Rating (0–10)</label>
+            <input id="tRating" name="vote_average" type="number" min="0" max="10" step="0.1" placeholder="e.g. 8.6">
+          </div>
+        </div>
+        <div class="field">
+          <label for="tGenres">Genres (comma-separated)</label>
+          <input id="tGenres" name="genres" type="text" placeholder="e.g. Animation, Fantasy, Adventure">
+        </div>
+        <div class="field">
+          <label for="tPoster">Poster URL</label>
+          <input id="tPoster" name="poster_url" type="url" placeholder="https://... (optional)">
+        </div>
+        <div class="field">
+          <label for="tOverview">Overview</label>
+          <textarea id="tOverview" name="overview" rows="3" placeholder="Short plot summary (optional)..."></textarea>
+        </div>
+        <div class="field">
+          <label for="tNotes">Additional Notes for Admin</label>
+          <textarea id="tNotes" name="notes" rows="2" placeholder="Any extra details, alternate title, or link (optional)..."></textarea>
+        </div>
+        <div class="auth-error" id="ticketError" role="alert" hidden></div>
+        <div class="modal-actions">
+          <button type="button" class="btn-ghost" id="ticketCancel">Cancel</button>
+          <button class="auth-submit" id="ticketSubmit" type="submit">Submit movie ticket</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <button type="button" class="chat-fab" id="chatFab" hidden aria-label="Open AI Chatbot">
+    <span class="chat-fab-dot" aria-hidden="true"></span>
+    Ask AI
+  </button>
+
+  <section class="chat-popup" id="chatPopup" hidden role="dialog" aria-label="AI Chatbot">
+    <div class="chat-head">
+      <div class="chat-head-title">
+        <span class="chat-head-dot" aria-hidden="true"></span>
+        <h2 id="chatPopupTitle">AI Assistant</h2>
+      </div>
+      <div class="chat-head-actions">
+        <button type="button" class="btn-ghost chat-clear-btn" id="chatClearBtn" title="Clear conversation" hidden>Clear</button>
+        <button type="button" class="modal-close" id="chatPopupClose" aria-label="Close chat">×</button>
+      </div>
+    </div>
+
+    <div class="chat-messages" id="chatMessages" aria-live="polite"></div>
+
+    <div class="auth-error chat-error" id="chatError" role="alert" hidden></div>
+
+    <form class="chat-form" id="chatForm" novalidate>
+      <input id="chatInput" type="text" maxlength="2000" autocomplete="off" placeholder="Ask a question…" aria-label="Ask a question">
+      <button class="auth-submit chat-send" id="chatSendBtn" type="submit">Send</button>
+    </form>
+  </section>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="script.js"></script>
+</body>
+</html>

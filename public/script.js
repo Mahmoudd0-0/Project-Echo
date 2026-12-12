@@ -1,0 +1,1742 @@
+/* Project Echo frontend. Talks to the Express API:
+     GET    /api/auth/me        -> current signed-in user (with role)
+     POST   /api/auth/login     -> sign in
+     POST   /api/auth/register  -> create account
+     POST   /api/auth/logout    -> sign out
+     GET    /api/movies         -> movies with current user's watchlist & watched state
+     POST   /api/movies         -> add movie (admin only)
+     PUT    /api/movies/:id     -> update current user's { inWatchlist, watched }
+     DELETE /api/movies/:id     -> delete movie (admin only) */
+
+var API = '/api/movies';
+var AUTH_API = '/api/auth';
+var TICKETS_API = '/api/tickets';
+var CHAT_API = '/api/chat';
+var PAGE = 24;
+var MOTIFS = ['circle', 'stripes', 'tri', 'sun', 'waves', 'grid', 'arch', 'split'];
+
+/* ---------- helpers ---------- */
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (ch) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+  });
+}
+function hash(s) { var h = 0; for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return Math.abs(h); }
+function hm(min) { return Math.floor(min / 60) + 'h ' + (min % 60) + 'm'; }
+
+function wrapTitle(t) {
+  var out = [], cur = '';
+  t.split(' ').forEach(function (w) {
+    if (cur && (cur + ' ' + w).length > 12) { out.push(cur); cur = w; }
+    else { cur = cur ? cur + ' ' + w : w; }
+  });
+  if (cur) out.push(cur);
+  if (out.length > 4) { out = out.slice(0, 4); out[3] = out[3].replace(/\s+\S*$/, '') + '…'; }
+  return out;
+}
+
+function motif(m, a, b, bg) {
+  switch (m) {
+    case 'circle':
+      return '<circle cx="100" cy="110" r="72" fill="' + a + '"/><circle cx="138" cy="82" r="30" fill="' + b + '"/>';
+    case 'stripes':
+      var s = '<g transform="rotate(-20 100 150)">';
+      for (var i = 0; i < 9; i++) s += '<rect x="' + (-70 + i * 40) + '" y="-120" width="20" height="560" fill="' + (i % 2 ? a : b) + '"/>';
+      return s + '</g>';
+    case 'tri':
+      return '<polygon points="16,225 100,40 184,225" fill="' + a + '"/><polygon points="100,40 184,225 100,225" fill="' + b + '" opacity=".85"/>';
+    case 'sun':
+      return '<circle cx="100" cy="132" r="64" fill="' + a + '"/><rect x="0" y="132" width="200" height="100" fill="' + bg + '"/>' +
+        '<rect x="30" y="140" width="140" height="5" fill="' + b + '"/><rect x="48" y="156" width="104" height="4" fill="' + b + '"/><rect x="66" y="170" width="68" height="3" fill="' + b + '"/>';
+    case 'waves':
+      return '<path d="M0 110 Q50 70 100 110 T200 110 V300 H0Z" fill="' + a + '"/><path d="M0 150 Q50 110 100 150 T200 150 V300 H0Z" fill="' + b + '" opacity=".9"/><path d="M0 190 Q50 150 100 190 T200 190 V300 H0Z" fill="' + bg + '" opacity=".6"/>';
+    case 'grid':
+      var g = '';
+      for (var r = 0; r < 3; r++) for (var c = 0; c < 3; c++) {
+        var k = (r + c) % 3;
+        if (k === 2) continue;
+        g += '<rect x="' + (24 + c * 56) + '" y="' + (30 + r * 56) + '" width="48" height="48" fill="' + (k ? b : a) + '"/>';
+      }
+      return g;
+    case 'arch':
+      return '<path d="M36 232 V118 A64 64 0 0 1 164 118 V232Z" fill="' + a + '"/><path d="M66 232 V122 A34 34 0 0 1 134 122 V232Z" fill="' + b + '"/>';
+    default:
+      return '<rect x="0" y="0" width="100" height="232" fill="' + a + '"/><circle cx="100" cy="116" r="56" fill="' + b + '"/>';
+  }
+}
+
+/* Generated poster art. It sits under the real poster image and shows when a movie has no poster or it fails to load. */
+function posterSvg(f) {
+  var bg = f.c[0], a = f.c[1], b = f.c[2];
+  var lines = wrapTitle(f.title);
+  var longest = lines.reduce(function (n, l) { return Math.max(n, l.length); }, 1);
+  var fs = lines.length <= 2 ? 22 : lines.length === 3 ? 18 : 15;
+  fs = Math.min(fs, Math.floor(170 / (longest * 0.62)));
+  var lh = fs * 1.12;
+  var bandH = lines.length * lh + 34;
+  var y0 = 300 - bandH;
+  var text = lines.map(function (l, i) {
+    return '<text class="pt" x="12" y="' + (y0 + 14 + fs + i * lh).toFixed(1) + '" font-size="' + fs + '">' + esc(l) + '</text>';
+  }).join('');
+  return '<svg class="poster" viewBox="0 0 200 300" preserveAspectRatio="xMidYMid slice" role="img" aria-label="' + esc(f.title) + ' poster" xmlns="http://www.w3.org/2000/svg">' +
+    '<rect width="200" height="300" fill="' + bg + '"/>' + motif(f.m, a, b, bg) +
+    '<rect x="0" y="' + y0.toFixed(1) + '" width="200" height="' + bandH.toFixed(1) + '" fill="#012b3c" opacity=".72"/>' +
+    text + '<text class="py" x="12" y="291" font-size="9">' + esc(f.year || '') + '</text></svg>';
+}
+
+function toList(v) {
+  if (Array.isArray(v)) return v.map(function (x) { return String(x).trim(); }).filter(Boolean);
+  if (!v) return [];
+  v = String(v).trim();
+  if (v.charAt(0) === '[') {
+    try {
+      var a = JSON.parse(v.replace(/'/g, '"'));
+      if (Array.isArray(a)) return a.map(function (x) { return typeof x === 'string' ? x : (x && x.name) || ''; }).filter(Boolean);
+    } catch (e) {}
+    v = v.replace(/[\[\]'"]/g, '');
+  }
+  return v.split(/[|,;]/).map(function (s) { return s.trim(); }).filter(Boolean);
+}
+
+function posterUrl(u) {
+  u = (u || '').trim();
+  if (!u) return '';
+  if (u.charAt(0) === '/') u = 'https://image.tmdb.org/t/p/w342' + u;
+  return /^https?:\/\//i.test(u) ? u : '';
+}
+
+/* One API document -> the shape the page uses. */
+var ECHO_POSTER_PALETTES = [
+  ['#012b3c', '#5a8a93', '#a5c1c4'],
+  ['#012b3c', '#5a8a93', '#c7dfe1'],
+  ['#012b3c', '#a5c1c4', '#c7dfe1']
+];
+function normalize(d) {
+  var title = d.title != null && String(d.title).trim() !== '' ? String(d.title) : 'Untitled';
+  var year = d.release_year ? Math.round(d.release_year) : '';
+  var h = hash(title + year);
+  return {
+    id: String(d._id),
+    title: title,
+    year: year,
+    director: toList(d.director).join(', '),
+    runtime: d.runtime > 0 ? Math.round(d.runtime) : 0,
+    genres: toList(d.genres),
+    rating: d.vote_average > 0 ? Number(d.vote_average) : 0,
+    overview: d.overview != null ? String(d.overview) : '',
+    poster: posterUrl(d.poster_url),
+    inWatchlist: !!d.inWatchlist,
+    watched: !!d.watched,
+    liked: !!(d.watched && d.liked),
+    disliked: !!(d.watched && !d.liked && d.disliked),
+    c: ECHO_POSTER_PALETTES[h % ECHO_POSTER_PALETTES.length],
+    m: MOTIFS[h % MOTIFS.length]
+  };
+}
+
+function matchesQuery(m, rawQuery) {
+  var q = String(rawQuery || '').trim().toLowerCase();
+  if (!q) return true;
+  if (String(m.title || '').toLowerCase().indexOf(q) !== -1) return true;
+  if (m.director && String(m.director).toLowerCase().indexOf(q) !== -1) return true;
+  if (m.year && String(m.year).indexOf(q) !== -1) return true;
+  if (m.genres && m.genres.length && m.genres.join(', ').toLowerCase().indexOf(q) !== -1) return true;
+  return false;
+}
+
+/* ---------- state ---------- */
+var currentUser = null;
+var authMode = 'login';
+var movies = [];
+var index = {};
+var status = 'loading';   // 'loading' | 'ready' | 'error'
+var view = 'films', page = 1;
+var catalogQuery = '';
+var recState = {
+  status: 'idle', // 'idle' | 'loading' | 'ready' | 'error'
+  dirty: true,
+  recStatus: 'empty',
+  likedCount: 0,
+  dislikedCount: 0,
+  results: []
+};
+
+var selectedMovieId = null;
+var confirmDeleteId = null;
+var adminQuery = '';
+var tickets = [];
+var ticketStatus = 'idle'; // 'idle' | 'loading' | 'ready' | 'error'
+var ticketFilter = 'pending';
+var editingTicketId = null;
+var rejectingTicketId = null;
+
+var navTabs = document.getElementById('navTabs');
+var adminTab = document.getElementById('adminTab');
+var accountBar = document.getElementById('accountBar');
+var adminBadge = document.getElementById('adminBadge');
+var accountName = document.getElementById('accountName');
+var logoutBtn = document.getElementById('logoutBtn');
+
+var authSection = document.getElementById('authSection');
+var appSection = document.getElementById('appSection');
+var tabLogin = document.getElementById('tabLogin');
+var tabRegister = document.getElementById('tabRegister');
+var authTitle = document.getElementById('authTitle');
+var authSub = document.getElementById('authSub');
+var authForm = document.getElementById('authForm');
+var authUser = document.getElementById('authUser');
+var authPass = document.getElementById('authPass');
+var authConfirmRow = document.getElementById('authConfirmRow');
+var authPassConfirm = document.getElementById('authPassConfirm');
+var authError = document.getElementById('authError');
+var authSubmit = document.getElementById('authSubmit');
+
+var intro = document.getElementById('intro');
+var catalogToolbar = document.getElementById('catalogToolbar');
+var catalogSearch = document.getElementById('catalogSearch');
+var catalogSearchClear = document.getElementById('catalogSearchClear');
+var catalogSearchCount = document.getElementById('catalogSearchCount');
+var grid = document.getElementById('grid');
+var pager = document.getElementById('pager');
+
+var adminPanel = document.getElementById('adminPanel');
+var adminTotal = document.getElementById('adminTotal');
+var cInbox = document.getElementById('cInbox');
+var inboxPendingBadge = document.getElementById('inboxPendingBadge');
+var ticketFilters = document.getElementById('ticketFilters');
+var refreshTicketsBtn = document.getElementById('refreshTicketsBtn');
+var adminTicketList = document.getElementById('adminTicketList');
+var addMovieForm = document.getElementById('addMovieForm');
+var addMovieError = document.getElementById('addMovieError');
+var addMovieSubmit = document.getElementById('addMovieSubmit');
+var adminSearch = document.getElementById('adminSearch');
+var adminMatchCount = document.getElementById('adminMatchCount');
+var selectedMovieBox = document.getElementById('selectedMovieBox');
+var adminMovieList = document.getElementById('adminMovieList');
+
+var ticketModal = document.getElementById('ticketModal');
+var ticketModalClose = document.getElementById('ticketModalClose');
+var ticketForm = document.getElementById('ticketForm');
+var ticketError = document.getElementById('ticketError');
+var ticketCancel = document.getElementById('ticketCancel');
+var ticketSubmit = document.getElementById('ticketSubmit');
+
+var chatHistory = [];
+var chatInteractionId = null;
+var chatBusy = false;
+var chatFab = document.getElementById('chatFab');
+var chatPopup = document.getElementById('chatPopup');
+var chatClearBtn = document.getElementById('chatClearBtn');
+var chatPopupClose = document.getElementById('chatPopupClose');
+var chatMessages = document.getElementById('chatMessages');
+var chatError = document.getElementById('chatError');
+var chatForm = document.getElementById('chatForm');
+var chatInput = document.getElementById('chatInput');
+var chatSendBtn = document.getElementById('chatSendBtn');
+
+var toastEl = document.getElementById('toast');
+var toastTimer = null;
+
+function isAdmin() {
+  return !!(currentUser && currentUser.role === 'admin');
+}
+
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { toastEl.hidden = true; }, 2200);
+}
+
+/* ---------- auth UI ---------- */
+function setAuthError(msg) {
+  if (msg) {
+    authError.textContent = msg;
+    authError.hidden = false;
+  } else {
+    authError.textContent = '';
+    authError.hidden = true;
+  }
+}
+
+function setAuthMode(mode) {
+  authMode = mode === 'register' ? 'register' : 'login';
+  var isReg = authMode === 'register';
+  tabLogin.setAttribute('aria-selected', isReg ? 'false' : 'true');
+  tabRegister.setAttribute('aria-selected', isReg ? 'true' : 'false');
+  authTitle.textContent = isReg ? 'Create your account' : 'Sign in to Project Echo';
+  authSub.textContent = isReg
+    ? 'Pick a username and password to keep your own watchlist and watched films.'
+    : 'Your watchlist and watched films are saved to your account.';
+  authConfirmRow.hidden = !isReg;
+  authPassConfirm.required = isReg;
+  authPass.setAttribute('autocomplete', isReg ? 'new-password' : 'current-password');
+  authSubmit.textContent = isReg ? 'Create account' : 'Sign in';
+  setAuthError('');
+}
+
+function showAuthGate(message) {
+  currentUser = null;
+  movies = [];
+  index = {};
+  status = 'loading';
+  selectedMovieId = null;
+  confirmDeleteId = null;
+  catalogQuery = '';
+  adminQuery = '';
+  tickets = [];
+  ticketStatus = 'idle';
+  ticketFilter = 'pending';
+  editingTicketId = null;
+  rejectingTicketId = null;
+  chatHistory = [];
+  chatInteractionId = null;
+  chatBusy = false;
+  closeTicketModal();
+  closeChatPopup();
+  if (chatFab) chatFab.hidden = true;
+  if (cInbox) cInbox.hidden = true;
+  recState = {
+    status: 'idle',
+    dirty: true,
+    recStatus: 'empty',
+    likedCount: 0,
+    dislikedCount: 0,
+    results: []
+  };
+  if (catalogSearch) catalogSearch.value = '';
+  if (adminSearch) adminSearch.value = '';
+  if (catalogToolbar) catalogToolbar.hidden = true;
+  addMovieForm.reset();
+  setAddMovieError('');
+  updateCounts();
+  grid.innerHTML = '';
+  pager.hidden = true;
+  adminPanel.hidden = true;
+  adminTab.hidden = true;
+  adminBadge.hidden = true;
+  navTabs.hidden = true;
+  accountBar.hidden = true;
+  appSection.hidden = true;
+  authSection.hidden = false;
+  setAuthError(message || '');
+  authUser.focus();
+}
+
+function enterApp(user, fromLogin) {
+  currentUser = user;
+  var admin = isAdmin();
+  accountName.textContent = user.username;
+  adminTab.hidden = !admin;
+  adminBadge.hidden = !admin;
+  navTabs.hidden = false;
+  accountBar.hidden = false;
+  authSection.hidden = true;
+  appSection.hidden = false;
+  if (chatFab) chatFab.hidden = false;
+  authForm.reset();
+  setAuthError('');
+
+  if (admin && (fromLogin || !location.hash || location.hash === '#films')) {
+    history.replaceState(null, '', '#admin');
+  } else if (!admin && location.hash === '#admin') {
+    history.replaceState(null, '', '#films');
+  }
+
+  route();
+  loadMovies();
+  if (admin) loadTickets();
+}
+
+tabLogin.addEventListener('click', function () { setAuthMode('login'); });
+tabRegister.addEventListener('click', function () { setAuthMode('register'); });
+
+authForm.addEventListener('submit', function (e) {
+  e.preventDefault();
+  setAuthError('');
+
+  var username = authUser.value.trim();
+  var password = authPass.value;
+
+  if (!/^[a-zA-Z0-9_-]{3,30}$/.test(username)) {
+    setAuthError('Username must be 3–30 characters (letters, numbers, _ or -).');
+    authUser.focus();
+    return;
+  }
+  if (password.length < 6) {
+    setAuthError('Password must be at least 6 characters.');
+    authPass.focus();
+    return;
+  }
+  if (authMode === 'register' && password !== authPassConfirm.value) {
+    setAuthError('Passwords do not match.');
+    authPassConfirm.focus();
+    return;
+  }
+
+  authSubmit.disabled = true;
+  authSubmit.textContent = authMode === 'register' ? 'Creating account…' : 'Signing in…';
+
+  fetch(AUTH_API + '/' + (authMode === 'register' ? 'register' : 'login'), {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: username, password: password })
+  }).then(function (res) {
+    return res.json().catch(function () { return {}; }).then(function (data) {
+      if (!res.ok) throw new Error(data.message || 'Authentication failed.');
+      return data;
+    });
+  }).then(function (data) {
+    var wasReg = authMode === 'register';
+    setAuthMode('login');
+    enterApp(data.user, true);
+    toast(wasReg ? 'Account created. Welcome, ' + data.user.username + '!' : 'Signed in as ' + data.user.username);
+  }).catch(function (err) {
+    setAuthError(err.message || 'Could not reach the server.');
+  }).finally(function () {
+    authSubmit.disabled = false;
+    authSubmit.textContent = authMode === 'register' ? 'Create account' : 'Sign in';
+  });
+});
+
+logoutBtn.addEventListener('click', function () {
+  fetch(AUTH_API + '/logout', {
+    method: 'POST',
+    credentials: 'same-origin'
+  }).finally(function () {
+    if (location.hash && location.hash !== '#films') {
+      history.replaceState(null, '', '#films');
+    }
+    view = 'films';
+    page = 1;
+    setAuthMode('login');
+    showAuthGate('');
+    toast('Signed out');
+  });
+});
+
+function itemsFor(v) {
+  var list = movies;
+  if (v === 'watchlist') list = movies.filter(function (m) { return m.inWatchlist; });
+  else if (v === 'watched') list = movies.filter(function (m) { return m.watched; });
+  else if (v === 'recommendations') {
+    list = recState.results.map(function (r) {
+      return index[r.movie.id] ? Object.assign({}, r, { movie: index[r.movie.id] }) : r;
+    });
+    if (catalogQuery.trim()) {
+      list = list.filter(function (r) { return matchesQuery(r.movie, catalogQuery); });
+    }
+    return list;
+  }
+  if (catalogQuery.trim()) {
+    list = list.filter(function (m) { return matchesQuery(m, catalogQuery); });
+  }
+  return list;
+}
+
+/* ---------- admin dashboard ---------- */
+function setAddMovieError(msg) {
+  if (msg) {
+    addMovieError.textContent = msg;
+    addMovieError.hidden = false;
+  } else {
+    addMovieError.textContent = '';
+    addMovieError.hidden = true;
+  }
+}
+
+function getFilteredAdminMovies() {
+  return movies.filter(function (m) { return matchesQuery(m, adminQuery); });
+}
+
+function renderSelectedMovieBox() {
+  var m = selectedMovieId ? index[selectedMovieId] : null;
+  if (!m) {
+    selectedMovieId = null;
+    confirmDeleteId = null;
+    selectedMovieBox.innerHTML = '<p class="selected-empty">Select a movie from the list below to inspect or delete it.</p>';
+    return;
+  }
+  var meta = [];
+  if (m.year) meta.push(m.year);
+  if (m.runtime) meta.push(hm(m.runtime));
+  if (m.rating) meta.push('★ ' + m.rating.toFixed(1));
+  if (m.director) meta.push('Dir. ' + m.director);
+  if (m.genres.length) meta.push(m.genres.join(', '));
+
+  var actionsHtml;
+  if (confirmDeleteId === m.id) {
+    actionsHtml = '<button type="button" class="btn-danger" id="confirmDeleteBtn">Confirm delete</button>' +
+      '<button type="button" class="btn-ghost" id="cancelDeleteBtn">Cancel</button>';
+  } else {
+    actionsHtml = '<button type="button" class="btn-danger" id="deleteSelectedBtn">Delete selected movie</button>' +
+      '<button type="button" class="btn-ghost" id="clearSelectionBtn">Clear selection</button>';
+  }
+
+  selectedMovieBox.innerHTML =
+    '<div class="selected-title">' + esc(m.title) + '</div>' +
+    (meta.length ? '<div class="selected-meta">' + esc(meta.join(' · ')) + '</div>' : '') +
+    (m.overview ? '<p class="selected-overview">' + esc(m.overview) + '</p>' : '') +
+    '<div class="selected-actions">' + actionsHtml + '</div>';
+}
+
+function renderAdminMovies() {
+  if (!isAdmin()) return;
+  adminTotal.textContent = movies.length.toLocaleString() + (movies.length === 1 ? ' film' : ' films') + ' in database';
+
+  if (status === 'loading') {
+    adminMatchCount.textContent = 'Loading…';
+    adminMovieList.innerHTML = '<p class="selected-empty">Loading films…</p>';
+    renderSelectedMovieBox();
+    return;
+  }
+  if (status === 'error') {
+    adminMatchCount.textContent = 'Error';
+    adminMovieList.innerHTML = '<p class="selected-empty">Could not load films from the server.</p>';
+    renderSelectedMovieBox();
+    return;
+  }
+
+  var filtered = getFilteredAdminMovies();
+  adminMatchCount.textContent = filtered.length.toLocaleString() + (filtered.length === 1 ? ' match' : ' matches');
+
+  if (!filtered.length) {
+    adminMovieList.innerHTML = '<p class="selected-empty">No matching movies found.</p>';
+  } else {
+    adminMovieList.innerHTML = filtered.map(function (m) {
+      var sub = [m.director, m.genres.slice(0, 2).join(', ')].filter(Boolean).join(' · ') || 'No metadata';
+      var isSel = selectedMovieId === m.id;
+      return '<button type="button" class="admin-item" role="option" aria-selected="' + (isSel ? 'true' : 'false') + '" data-id="' + esc(m.id) + '">' +
+        '<div class="admin-item-main">' +
+          '<div class="admin-item-title">' + esc(m.title) + '</div>' +
+          '<div class="admin-item-sub">' + esc(sub) + '</div>' +
+        '</div>' +
+        '<span class="admin-item-year">' + esc(m.year || '—') + '</span>' +
+      '</button>';
+    }).join('');
+  }
+
+  renderSelectedMovieBox();
+}
+
+function renderAdminPanel() {
+  if (!isAdmin()) return;
+  renderAdminMovies();
+  renderAdminTickets();
+}
+
+/* ---------- movie request tickets & admin inbox ---------- */
+function setTicketError(msg) {
+  if (msg) {
+    ticketError.textContent = msg;
+    ticketError.hidden = false;
+  } else {
+    ticketError.textContent = '';
+    ticketError.hidden = true;
+  }
+}
+
+function openTicketModal(prefillTitle) {
+  ticketForm.reset();
+  setTicketError('');
+  var titleInput = document.getElementById('tTitle');
+  if (prefillTitle) titleInput.value = prefillTitle;
+  ticketModal.hidden = false;
+  titleInput.focus();
+}
+
+function closeTicketModal() {
+  if (!ticketModal) return;
+  ticketModal.hidden = true;
+  setTicketError('');
+}
+
+function updateInboxBadge() {
+  var pendingCount = tickets.filter(function (t) { return t.status === 'pending'; }).length;
+  if (cInbox) {
+    cInbox.textContent = pendingCount;
+    cInbox.hidden = pendingCount === 0;
+  }
+  if (inboxPendingBadge) {
+    inboxPendingBadge.textContent = pendingCount + ' pending';
+    inboxPendingBadge.hidden = pendingCount === 0;
+  }
+}
+
+function loadTickets() {
+  if (!isAdmin()) return;
+  ticketStatus = 'loading';
+  if (view === 'admin') renderAdminTickets();
+
+  fetch(TICKETS_API, { credentials: 'same-origin' }).then(function (res) {
+    if (res.status === 401) {
+      var err = new Error('Session expired');
+      err.auth = true;
+      throw err;
+    }
+    return res.json().catch(function () { return {}; }).then(function (data) {
+      if (!res.ok) throw new Error(data.message || 'Could not load tickets.');
+      return data;
+    });
+  }).then(function (list) {
+    tickets = Array.isArray(list) ? list : [];
+    ticketStatus = 'ready';
+    updateInboxBadge();
+    if (view === 'admin') renderAdminTickets();
+  }).catch(function (err) {
+    if (err && err.auth) {
+      showAuthGate('Your session expired. Please sign in again.');
+      return;
+    }
+    ticketStatus = 'error';
+    if (view === 'admin') renderAdminTickets();
+  });
+}
+
+function readInlineTicketForm(cardEl) {
+  var title = cardEl.querySelector('[data-field="title"]').value.trim();
+  if (!title) {
+    throw new Error('Movie title is required.');
+  }
+  var payload = {
+    title: title,
+    director: cardEl.querySelector('[data-field="director"]').value.trim(),
+    genres: cardEl.querySelector('[data-field="genres"]').value.trim(),
+    poster_url: cardEl.querySelector('[data-field="poster_url"]').value.trim(),
+    overview: cardEl.querySelector('[data-field="overview"]').value.trim(),
+    notes: cardEl.querySelector('[data-field="notes"]').value.trim(),
+    adminNote: cardEl.querySelector('[data-field="adminNote"]').value.trim()
+  };
+  var yearVal = cardEl.querySelector('[data-field="release_year"]').value.trim();
+  var runtimeVal = cardEl.querySelector('[data-field="runtime"]').value.trim();
+  var ratingVal = cardEl.querySelector('[data-field="vote_average"]').value.trim();
+  if (yearVal !== '') payload.release_year = Number(yearVal);
+  if (runtimeVal !== '') payload.runtime = Number(runtimeVal);
+  if (ratingVal !== '') payload.vote_average = Number(ratingVal);
+  return payload;
+}
+
+function renderAdminTickets() {
+  if (!isAdmin() || !adminTicketList) return;
+  updateInboxBadge();
+
+  var counts = { pending: 0, approved: 0, rejected: 0, all: tickets.length };
+  tickets.forEach(function (t) {
+    if (counts[t.status] !== undefined) counts[t.status]++;
+  });
+
+  ticketFilters.querySelectorAll('.inbox-filter').forEach(function (btn) {
+    var f = btn.dataset.filter;
+    btn.setAttribute('aria-selected', f === ticketFilter ? 'true' : 'false');
+    var label = f.charAt(0).toUpperCase() + f.slice(1);
+    btn.textContent = label + ' (' + (counts[f] || 0) + ')';
+  });
+
+  if (ticketStatus === 'loading' || ticketStatus === 'idle') {
+    adminTicketList.innerHTML = '<p class="selected-empty">Loading movie tickets…</p>';
+    return;
+  }
+  if (ticketStatus === 'error') {
+    adminTicketList.innerHTML = '<p class="selected-empty">Could not load movie tickets from the server.</p>';
+    return;
+  }
+
+  var visible = ticketFilter === 'all'
+    ? tickets
+    : tickets.filter(function (t) { return t.status === ticketFilter; });
+
+  if (!visible.length) {
+    adminTicketList.innerHTML = '<p class="selected-empty">No ' + (ticketFilter === 'all' ? '' : ticketFilter + ' ') + 'movie tickets in the inbox.</p>';
+    return;
+  }
+
+  adminTicketList.innerHTML = visible.map(function (t) {
+    var id = String(t._id);
+    var meta = [];
+    if (t.release_year) meta.push(t.release_year);
+    if (t.runtime) meta.push(hm(t.runtime));
+    if (t.vote_average > 0) meta.push('★ ' + Number(t.vote_average).toFixed(1));
+    if (t.director) meta.push('Dir. ' + t.director);
+    if (Array.isArray(t.genres) && t.genres.length) meta.push(t.genres.join(', '));
+    var dateStr = t.createdAt ? new Date(t.createdAt).toLocaleDateString() : '';
+    var reqInfo = 'Requested by ' + (t.requestedByUsername || 'user') + (dateStr ? ' on ' + dateStr : '');
+
+    var safePosterHref = /^https?:\/\/|^\//i.test(t.poster_url || '') ? t.poster_url : '';
+    var posterLine = t.poster_url
+      ? '<div class="ticket-meta">Poster: ' + (safePosterHref
+        ? '<a href="' + esc(safePosterHref) + '" target="_blank" rel="noopener noreferrer">' + esc(t.poster_url) + '</a>'
+        : esc(t.poster_url)) + '</div>'
+      : '';
+
+    var bodyHtml =
+      '<div class="ticket-top">' +
+        '<div class="ticket-title">' + esc(t.title) + '</div>' +
+        '<span class="ticket-status ' + esc(t.status) + '">' + esc(t.status) + '</span>' +
+      '</div>' +
+      '<div class="ticket-meta">' + esc(reqInfo) + (meta.length ? ' · ' + esc(meta.join(' · ')) : '') + '</div>' +
+      (t.overview ? '<p class="ticket-overview">' + esc(t.overview) + '</p>' : '') +
+      (t.notes ? '<p class="ticket-notes"><strong>User note:</strong> ' + esc(t.notes) + '</p>' : '') +
+      posterLine;
+
+    if (t.status !== 'pending') {
+      var rev = t.reviewedByUsername ? ('Reviewed by ' + t.reviewedByUsername) : 'Reviewed';
+      if (t.reviewedAt) rev += ' on ' + new Date(t.reviewedAt).toLocaleDateString();
+      return '<div class="ticket-card" data-ticket-id="' + esc(id) + '">' +
+        bodyHtml +
+        '<div class="ticket-meta">' + esc(rev) + (t.adminNote ? ' · Note: ' + esc(t.adminNote) : '') + '</div>' +
+      '</div>';
+    }
+
+    if (editingTicketId === id) {
+      return '<div class="ticket-card" data-ticket-id="' + esc(id) + '">' +
+        bodyHtml +
+        '<div class="ticket-edit-form">' +
+          '<div class="field"><label>Title *</label><input type="text" data-field="title" value="' + esc(t.title || '') + '" required></div>' +
+          '<div class="field-row">' +
+            '<div class="field"><label>Director</label><input type="text" data-field="director" value="' + esc(t.director || '') + '"></div>' +
+            '<div class="field"><label>Release Year</label><input type="number" min="1888" max="2100" data-field="release_year" value="' + esc(t.release_year != null ? t.release_year : '') + '"></div>' +
+          '</div>' +
+          '<div class="field-row">' +
+            '<div class="field"><label>Runtime (minutes)</label><input type="number" min="1" max="1500" data-field="runtime" value="' + esc(t.runtime != null ? t.runtime : '') + '"></div>' +
+            '<div class="field"><label>Rating (0–10)</label><input type="number" min="0" max="10" step="0.1" data-field="vote_average" value="' + esc(t.vote_average != null ? t.vote_average : '') + '"></div>' +
+          '</div>' +
+          '<div class="field"><label>Genres (comma-separated)</label><input type="text" data-field="genres" value="' + esc(Array.isArray(t.genres) ? t.genres.join(', ') : '') + '"></div>' +
+          '<div class="field"><label>Poster URL</label><input type="url" data-field="poster_url" value="' + esc(t.poster_url || '') + '"></div>' +
+          '<div class="field"><label>Overview</label><textarea rows="2" data-field="overview">' + esc(t.overview || '') + '</textarea></div>' +
+          '<div class="field"><label>User Notes</label><textarea rows="2" data-field="notes">' + esc(t.notes || '') + '</textarea></div>' +
+          '<div class="field"><label>Admin Note (optional)</label><input type="text" data-field="adminNote" value="' + esc(t.adminNote || '') + '" placeholder="Reason or note..."></div>' +
+          '<div class="auth-error" data-ticket-error role="alert" hidden></div>' +
+          '<div class="ticket-actions">' +
+            '<button type="button" class="btn-approve" data-ticket-act="approve-edit">Approve &amp; add movie</button>' +
+            '<button type="button" class="btn-ghost" data-ticket-act="save-edit">Save edits</button>' +
+            '<button type="button" class="btn-ghost" data-ticket-act="cancel-edit">Cancel</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    }
+
+    if (rejectingTicketId === id) {
+      return '<div class="ticket-card" data-ticket-id="' + esc(id) + '">' +
+        bodyHtml +
+        '<div class="ticket-edit-form">' +
+          '<div class="field"><label>Rejection reason (optional)</label><input type="text" data-field="rejectNote" placeholder="e.g. Duplicate or insufficient info..."></div>' +
+          '<div class="ticket-actions">' +
+            '<button type="button" class="btn-danger" data-ticket-act="confirm-reject">Confirm reject</button>' +
+            '<button type="button" class="btn-ghost" data-ticket-act="cancel-reject">Cancel</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    }
+
+    return '<div class="ticket-card" data-ticket-id="' + esc(id) + '">' +
+      bodyHtml +
+      '<div class="ticket-actions">' +
+        '<button type="button" class="btn-approve" data-ticket-act="approve">Approve &amp; add movie</button>' +
+        '<button type="button" class="btn-ghost" data-ticket-act="edit">Edit</button>' +
+        '<button type="button" class="btn-danger" data-ticket-act="reject">Reject</button>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+}
+
+ticketModalClose.addEventListener('click', closeTicketModal);
+ticketCancel.addEventListener('click', closeTicketModal);
+ticketModal.addEventListener('click', function (e) {
+  if (e.target === ticketModal) closeTicketModal();
+});
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape' && !ticketModal.hidden) closeTicketModal();
+});
+
+ticketForm.addEventListener('submit', function (e) {
+  e.preventDefault();
+  setTicketError('');
+
+  var title = document.getElementById('tTitle').value.trim();
+  if (!title) {
+    setTicketError('Movie title is required.');
+    document.getElementById('tTitle').focus();
+    return;
+  }
+
+  var payload = {
+    title: title,
+    director: document.getElementById('tDirector').value.trim(),
+    genres: document.getElementById('tGenres').value.trim(),
+    poster_url: document.getElementById('tPoster').value.trim(),
+    overview: document.getElementById('tOverview').value.trim(),
+    notes: document.getElementById('tNotes').value.trim(),
+    searchQuery: catalogQuery.trim()
+  };
+  var yearVal = document.getElementById('tYear').value.trim();
+  var runtimeVal = document.getElementById('tRuntime').value.trim();
+  var ratingVal = document.getElementById('tRating').value.trim();
+  if (yearVal !== '') payload.release_year = Number(yearVal);
+  if (runtimeVal !== '') payload.runtime = Number(runtimeVal);
+  if (ratingVal !== '') payload.vote_average = Number(ratingVal);
+
+  ticketSubmit.disabled = true;
+  ticketSubmit.textContent = 'Submitting…';
+
+  fetch(TICKETS_API, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }).then(function (res) {
+    if (res.status === 401) {
+      var err = new Error('Session expired');
+      err.auth = true;
+      throw err;
+    }
+    return res.json().catch(function () { return {}; }).then(function (data) {
+      if (!res.ok) {
+        if (res.status === 404 && !data.message) {
+          throw new Error('Ticket endpoint not found (404). Please restart the server and try again.');
+        }
+        throw new Error(data.message || ('Could not submit movie ticket (HTTP ' + res.status + ').'));
+      }
+      return data;
+    });
+  }).then(function () {
+    closeTicketModal();
+    toast('Movie ticket submitted to the admin inbox!');
+    if (isAdmin()) loadTickets();
+  }).catch(function (err) {
+    if (err && err.auth) {
+      closeTicketModal();
+      showAuthGate('Your session expired. Please sign in again.');
+      return;
+    }
+    setTicketError(err.message || 'Could not submit movie ticket.');
+  }).finally(function () {
+    ticketSubmit.disabled = false;
+    ticketSubmit.textContent = 'Submit movie ticket';
+  });
+});
+
+ticketFilters.addEventListener('click', function (e) {
+  var btn = e.target.closest('.inbox-filter');
+  if (!btn) return;
+  ticketFilter = btn.dataset.filter;
+  editingTicketId = null;
+  rejectingTicketId = null;
+  renderAdminTickets();
+});
+
+refreshTicketsBtn.addEventListener('click', function () {
+  loadTickets();
+});
+
+adminTicketList.addEventListener('click', function (e) {
+  var actBtn = e.target.closest('[data-ticket-act]');
+  if (!actBtn) return;
+  var cardEl = actBtn.closest('.ticket-card');
+  if (!cardEl) return;
+  var id = cardEl.dataset.ticketId;
+  var act = actBtn.dataset.ticketAct;
+
+  if (act === 'edit') {
+    editingTicketId = id;
+    rejectingTicketId = null;
+    renderAdminTickets();
+    return;
+  }
+  if (act === 'cancel-edit') {
+    editingTicketId = null;
+    renderAdminTickets();
+    return;
+  }
+  if (act === 'reject') {
+    rejectingTicketId = id;
+    editingTicketId = null;
+    renderAdminTickets();
+    return;
+  }
+  if (act === 'cancel-reject') {
+    rejectingTicketId = null;
+    renderAdminTickets();
+    return;
+  }
+
+  function replaceTicket(updated) {
+    tickets = tickets.map(function (t) { return String(t._id) === id ? updated : t; });
+  }
+
+  function showInlineErr(msg) {
+    var errBox = cardEl.querySelector('[data-ticket-error]');
+    if (errBox) {
+      errBox.textContent = msg;
+      errBox.hidden = false;
+    } else {
+      toast(msg);
+    }
+  }
+
+  if (act === 'save-edit' || act === 'approve-edit') {
+    var payload;
+    try {
+      payload = readInlineTicketForm(cardEl);
+    } catch (err) {
+      showInlineErr(err.message);
+      return;
+    }
+    actBtn.disabled = true;
+    var isApprove = act === 'approve-edit';
+    var url = TICKETS_API + '/' + encodeURIComponent(id) + (isApprove ? '/approve' : '');
+    var method = isApprove ? 'POST' : 'PUT';
+
+    fetch(url, {
+      method: method,
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (res) {
+      if (res.status === 401) {
+        var err = new Error('Session expired');
+        err.auth = true;
+        throw err;
+      }
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok) throw new Error(data.message || 'Action failed.');
+        return data;
+      });
+    }).then(function (data) {
+      editingTicketId = null;
+      if (isApprove && data.movie) {
+        replaceTicket(data.ticket);
+        var m = normalize(data.movie);
+        movies.unshift(m);
+        index[m.id] = m;
+        recState.dirty = true;
+        updateCounts();
+        renderAdminPanel();
+        toast('Approved "' + m.title + '" and added to catalog');
+      } else {
+        replaceTicket(data);
+        renderAdminTickets();
+        toast('Saved changes to movie ticket');
+      }
+    }).catch(function (err) {
+      actBtn.disabled = false;
+      if (err && err.auth) {
+        showAuthGate('Your session expired. Please sign in again.');
+        return;
+      }
+      showInlineErr(err.message || 'Could not update ticket.');
+    });
+    return;
+  }
+
+  if (act === 'approve') {
+    actBtn.disabled = true;
+    actBtn.textContent = 'Approving…';
+    fetch(TICKETS_API + '/' + encodeURIComponent(id) + '/approve', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    }).then(function (res) {
+      if (res.status === 401) {
+        var err = new Error('Session expired');
+        err.auth = true;
+        throw err;
+      }
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok) throw new Error(data.message || 'Could not approve ticket.');
+        return data;
+      });
+    }).then(function (data) {
+      replaceTicket(data.ticket);
+      var m = normalize(data.movie);
+      movies.unshift(m);
+      index[m.id] = m;
+      recState.dirty = true;
+      updateCounts();
+      renderAdminPanel();
+      toast('Approved "' + m.title + '" and added to catalog');
+    }).catch(function (err) {
+      actBtn.disabled = false;
+      actBtn.textContent = 'Approve & add movie';
+      if (err && err.auth) {
+        showAuthGate('Your session expired. Please sign in again.');
+        return;
+      }
+      toast(err.message || 'Could not approve ticket.');
+    });
+    return;
+  }
+
+  if (act === 'confirm-reject') {
+    var noteInput = cardEl.querySelector('[data-field="rejectNote"]');
+    var adminNote = noteInput ? noteInput.value.trim() : '';
+    actBtn.disabled = true;
+    actBtn.textContent = 'Rejecting…';
+    fetch(TICKETS_API + '/' + encodeURIComponent(id) + '/reject', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ adminNote: adminNote })
+    }).then(function (res) {
+      if (res.status === 401) {
+        var err = new Error('Session expired');
+        err.auth = true;
+        throw err;
+      }
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok) throw new Error(data.message || 'Could not reject ticket.');
+        return data;
+      });
+    }).then(function (data) {
+      rejectingTicketId = null;
+      replaceTicket(data.ticket);
+      renderAdminTickets();
+      toast('Movie ticket rejected');
+    }).catch(function (err) {
+      actBtn.disabled = false;
+      actBtn.textContent = 'Confirm reject';
+      if (err && err.auth) {
+        showAuthGate('Your session expired. Please sign in again.');
+        return;
+      }
+      toast(err.message || 'Could not reject ticket.');
+    });
+  }
+});
+
+adminSearch.addEventListener('input', function () {
+  adminQuery = adminSearch.value;
+  renderAdminMovies();
+});
+
+catalogSearch.addEventListener('input', function () {
+  catalogQuery = catalogSearch.value;
+  page = 1;
+  render();
+});
+
+catalogSearchClear.addEventListener('click', function () {
+  catalogQuery = '';
+  catalogSearch.value = '';
+  page = 1;
+  render();
+  catalogSearch.focus();
+});
+
+adminMovieList.addEventListener('click', function (e) {
+  var item = e.target.closest('.admin-item');
+  if (!item) return;
+  selectedMovieId = item.dataset.id;
+  confirmDeleteId = null;
+  renderAdminMovies();
+});
+
+selectedMovieBox.addEventListener('click', function (e) {
+  if (e.target.id === 'clearSelectionBtn') {
+    selectedMovieId = null;
+    confirmDeleteId = null;
+    renderAdminMovies();
+    return;
+  }
+  if (e.target.id === 'deleteSelectedBtn' && selectedMovieId) {
+    confirmDeleteId = selectedMovieId;
+    renderSelectedMovieBox();
+    return;
+  }
+  if (e.target.id === 'cancelDeleteBtn') {
+    confirmDeleteId = null;
+    renderSelectedMovieBox();
+    return;
+  }
+  if (e.target.id === 'confirmDeleteBtn' && selectedMovieId) {
+    var targetId = selectedMovieId;
+    var targetMovie = index[targetId];
+    var btn = e.target;
+    btn.disabled = true;
+    btn.textContent = 'Deleting…';
+
+    fetch(API + '/' + encodeURIComponent(targetId), {
+      method: 'DELETE',
+      credentials: 'same-origin'
+    }).then(function (res) {
+      if (res.status === 401) {
+        var err = new Error('Session expired');
+        err.auth = true;
+        throw err;
+      }
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok) throw new Error(data.message || 'Could not delete movie.');
+        return data;
+      });
+    }).then(function () {
+      movies = movies.filter(function (m) { return m.id !== targetId; });
+      delete index[targetId];
+      selectedMovieId = null;
+      confirmDeleteId = null;
+      updateCounts();
+      renderAdminMovies();
+      toast('Deleted "' + (targetMovie ? targetMovie.title : 'movie') + '" from the database');
+    }).catch(function (err) {
+      if (err && err.auth) {
+        showAuthGate('Your session expired. Please sign in again.');
+        return;
+      }
+      confirmDeleteId = null;
+      renderSelectedMovieBox();
+      toast(err.message || 'Could not delete movie.');
+    });
+  }
+});
+
+addMovieForm.addEventListener('submit', function (e) {
+  e.preventDefault();
+  setAddMovieError('');
+
+  var title = document.getElementById('mTitle').value.trim();
+  if (!title) {
+    setAddMovieError('Movie title is required.');
+    document.getElementById('mTitle').focus();
+    return;
+  }
+
+  var payload = {
+    title: title,
+    director: document.getElementById('mDirector').value.trim(),
+    genres: document.getElementById('mGenres').value.trim(),
+    poster_url: document.getElementById('mPoster').value.trim(),
+    overview: document.getElementById('mOverview').value.trim()
+  };
+
+  var yearVal = document.getElementById('mYear').value.trim();
+  var runtimeVal = document.getElementById('mRuntime').value.trim();
+  var ratingVal = document.getElementById('mRating').value.trim();
+  if (yearVal !== '') payload.release_year = Number(yearVal);
+  if (runtimeVal !== '') payload.runtime = Number(runtimeVal);
+  if (ratingVal !== '') payload.vote_average = Number(ratingVal);
+
+  addMovieSubmit.disabled = true;
+  addMovieSubmit.textContent = 'Adding movie…';
+
+  fetch(API, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }).then(function (res) {
+    if (res.status === 401) {
+      var err = new Error('Session expired');
+      err.auth = true;
+      throw err;
+    }
+    return res.json().catch(function () { return {}; }).then(function (data) {
+      if (!res.ok) throw new Error(data.message || 'Could not add movie.');
+      return data;
+    });
+  }).then(function (doc) {
+    var m = normalize(doc);
+    movies.unshift(m);
+    index[m.id] = m;
+    addMovieForm.reset();
+    selectedMovieId = m.id;
+    confirmDeleteId = null;
+    recState.dirty = true;
+    updateCounts();
+    renderAdminMovies();
+    toast('Added "' + m.title + '" to the database');
+  }).catch(function (err) {
+    if (err && err.auth) {
+      showAuthGate('Your session expired. Please sign in again.');
+      return;
+    }
+    setAddMovieError(err.message || 'Could not add movie.');
+  }).finally(function () {
+    addMovieSubmit.disabled = false;
+    addMovieSubmit.textContent = 'Add movie to database';
+  });
+});
+
+/* ---------- rendering ---------- */
+function buildCardHTML(m, includeReact) {
+  var meta = [];
+  if (m.year) meta.push(m.year);
+  if (m.runtime) meta.push(hm(m.runtime));
+  if (m.rating) meta.push('★ ' + m.rating.toFixed(1));
+  var img = m.poster ? '<img class="art" src="' + esc(m.poster) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '';
+  var reactHtml = includeReact
+    ? '<div class="react-row">' +
+        '<button class="btn lk" type="button" data-act="liked" data-id="' + esc(m.id) + '" aria-pressed="false">👍 Like</button>' +
+        '<button class="btn dk" type="button" data-act="disliked" data-id="' + esc(m.id) + '" aria-pressed="false">👎 Dislike</button>' +
+      '</div>'
+    : '';
+  return '<div class="card" tabindex="0" role="group" aria-label="' + esc(m.title) + (m.year ? ', ' + m.year : '') + '" data-id="' + esc(m.id) + '">' +
+    posterSvg(m) + img +
+    '<span class="flag fw">Watchlist</span><span class="flag fd">Watched</span>' +
+    '<span class="flag fl">Liked</span><span class="flag fk">Disliked</span>' +
+    '<div class="info">' +
+      '<h3>' + esc(m.title) + '</h3>' +
+      (meta.length ? '<div class="meta">' + esc(meta.join(' · ')) + '</div>' : '') +
+      (m.genres.length ? '<div class="meta">' + esc(m.genres.join(', ')) + '</div>' : '') +
+      (m.director ? '<div class="dir">Directed by ' + esc(m.director) + '</div>' : '') +
+      (m.overview ? '<p class="blurb">' + esc(m.overview) + '</p>' : '') +
+      '<button class="btn wl" type="button" data-act="inWatchlist" data-id="' + esc(m.id) + '" aria-pressed="false">Add to watchlist</button>' +
+      '<button class="btn wd" type="button" data-act="watched" data-id="' + esc(m.id) + '" aria-pressed="false">Mark as watched</button>' +
+      reactHtml +
+    '</div></div>';
+}
+
+function cardHTML(m) {
+  return buildCardHTML(m, true);
+}
+
+function watchedCardHTML(m) {
+  return '<div class="watched-item" data-id="' + esc(m.id) + '">' +
+    buildCardHTML(m, false) +
+    '<div class="watched-bar">' +
+      '<button class="btn lk" type="button" data-act="liked" data-id="' + esc(m.id) + '" aria-pressed="false">👍 Like</button>' +
+      '<button class="btn dk" type="button" data-act="disliked" data-id="' + esc(m.id) + '" aria-pressed="false">👎 Dislike</button>' +
+    '</div>' +
+  '</div>';
+}
+
+function recCardHTML(rec) {
+  var badgeText = rec.matchPercent > 0 ? (rec.matchPercent + '% match') : 'Suggested';
+  var because = rec.becauseOf ? ('Because you liked ' + rec.becauseOf) : 'Avoids your disliked traits';
+  var reasonText = rec.reasons && rec.reasons.length
+    ? rec.reasons.map(function (r) { return r.label + ': ' + r.items.join(', '); }).join(' · ')
+    : (rec.movie.genres.length ? ('Plot similarity · ' + rec.movie.genres.slice(0, 3).join(', ')) : 'Plot similarity');
+  return '<div class="rec-item" data-id="' + esc(rec.movie.id) + '">' +
+    cardHTML(rec.movie) +
+    '<div class="rec-meta">' +
+      '<div class="rec-top">' +
+        '<span class="rec-badge">' + esc(badgeText) + '</span>' +
+      '</div>' +
+      '<div class="rec-because" title="' + esc(because) + '">' + esc(because) + '</div>' +
+      (reasonText ? '<div class="rec-reasons">' + esc(reasonText) + '</div>' : '') +
+    '</div>' +
+  '</div>';
+}
+
+function updateCounts() {
+  document.getElementById('cWl').textContent = movies.filter(function (m) { return m.inWatchlist; }).length;
+  document.getElementById('cWd').textContent = movies.filter(function (m) { return m.watched; }).length;
+}
+
+function updateStates() {
+  updateCounts();
+  grid.querySelectorAll('.card').forEach(function (card) {
+    var m = index[card.dataset.id];
+    if (!m) return;
+    card.classList.toggle('inwl', m.inWatchlist);
+    card.classList.toggle('seen', m.watched);
+    card.classList.toggle('liked', m.watched && m.liked);
+    card.classList.toggle('disliked', m.watched && m.disliked);
+    var b1 = card.querySelector('.btn.wl'), b2 = card.querySelector('.btn.wd');
+    b1.setAttribute('aria-pressed', m.inWatchlist ? 'true' : 'false');
+    b1.textContent = m.inWatchlist ? '✓ On watchlist' : 'Add to watchlist';
+    b2.setAttribute('aria-pressed', m.watched ? 'true' : 'false');
+    b2.textContent = m.watched ? '✓ Watched' : 'Mark as watched';
+  });
+  grid.querySelectorAll('.btn.lk').forEach(function (b3) {
+    var m = index[b3.dataset.id];
+    if (!m) return;
+    b3.setAttribute('aria-pressed', m.liked ? 'true' : 'false');
+    b3.textContent = m.liked ? '✓ Liked' : '👍 Like';
+  });
+  grid.querySelectorAll('.btn.dk').forEach(function (b4) {
+    var m = index[b4.dataset.id];
+    if (!m) return;
+    b4.setAttribute('aria-pressed', m.disliked ? 'true' : 'false');
+    b4.textContent = m.disliked ? '✓ Disliked' : '👎 Dislike';
+  });
+}
+
+function loadRecommendations() {
+  recState.status = 'loading';
+  recState.dirty = false;
+  if (view === 'recommendations') render();
+
+  fetch(API + '/recommendations?limit=24', { credentials: 'same-origin' }).then(function (res) {
+    if (res.status === 401) {
+      var err = new Error('Session expired');
+      err.auth = true;
+      throw err;
+    }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }).then(function (data) {
+    recState.status = 'ready';
+    recState.recStatus = data.status || 'empty';
+    recState.likedCount = data.likedCount || 0;
+    recState.dislikedCount = data.dislikedCount || 0;
+    recState.results = (data.results || []).map(function (item) {
+      var norm = normalize(item);
+      if (index[norm.id]) {
+        index[norm.id].inWatchlist = norm.inWatchlist;
+        index[norm.id].watched = norm.watched;
+        index[norm.id].liked = norm.liked;
+        index[norm.id].disliked = norm.disliked;
+      }
+      return {
+        movie: index[norm.id] || norm,
+        matchPercent: item.matchPercent || 0,
+        becauseOf: item.becauseOf || null,
+        reasons: Array.isArray(item.reasons) ? item.reasons : []
+      };
+    });
+    if (view === 'recommendations') render();
+  }).catch(function (err) {
+    if (err && err.auth) {
+      showAuthGate('Your session expired. Please sign in again.');
+      return;
+    }
+    recState.status = 'error';
+    if (view === 'recommendations') render();
+  });
+}
+
+function render() {
+  if (!currentUser) return;
+  document.querySelectorAll('.tabs a').forEach(function (a) {
+    if (a.dataset.view === view) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+
+  if (view === 'admin' && isAdmin()) {
+    intro.hidden = true;
+    catalogToolbar.hidden = true;
+    grid.hidden = true;
+    pager.hidden = true;
+    adminPanel.hidden = false;
+    renderAdminPanel();
+    return;
+  }
+
+  adminPanel.hidden = true;
+  intro.hidden = false;
+  grid.hidden = false;
+
+  var titles = {
+    films: 'Films',
+    watchlist: 'Watchlist',
+    watched: 'Watched',
+    recommendations: 'Recommendations'
+  };
+  pager.hidden = true; pager.innerHTML = '';
+
+  if (status === 'loading' || (view === 'recommendations' && recState.status === 'loading')) {
+    catalogToolbar.hidden = true;
+    intro.innerHTML = '<h1>' + titles[view] + '</h1><p>' +
+      (view === 'recommendations' ? 'Analyzing your liked and disliked films…' : 'Loading films…') + '</p>';
+    grid.innerHTML = '';
+    return;
+  }
+  if (status === 'error' || (view === 'recommendations' && recState.status === 'error')) {
+    catalogToolbar.hidden = true;
+    intro.innerHTML = '<h1>' + titles[view] + '</h1>';
+    grid.innerHTML = '<div class="empty"><strong>Could not load ' +
+      (view === 'recommendations' ? 'recommendations' : 'the films') +
+      '</strong>Check that the server and MongoDB are running (<code>npm start</code>), then reload this page.</div>';
+    return;
+  }
+
+  catalogToolbar.hidden = (view === 'recommendations' && recState.recStatus === 'empty');
+  var hasQuery = catalogQuery.trim() !== '';
+  catalogSearchClear.hidden = !hasQuery;
+
+  var items = itemsFor(view);
+  if (hasQuery && !catalogToolbar.hidden) {
+    catalogSearchCount.textContent = items.length.toLocaleString() + (items.length === 1 ? ' matching film' : ' matching films');
+    catalogSearchCount.hidden = false;
+  } else {
+    catalogSearchCount.hidden = true;
+  }
+
+  var pages = Math.max(1, Math.ceil(items.length / PAGE));
+  if (page > pages) page = pages;
+  if (page < 1) page = 1;
+  var start = (page - 1) * PAGE;
+  var slice = items.slice(start, start + PAGE);
+
+  var sub;
+  if (view === 'recommendations') {
+    if (recState.recStatus === 'empty') {
+      sub = 'Personalized picks based on the films you like or dislike.';
+    } else {
+      sub = 'Based on ' + recState.likedCount + ' liked and ' + recState.dislikedCount +
+        ' disliked ' + (recState.likedCount + recState.dislikedCount === 1 ? 'film' : 'films') +
+        ' in your watched list.';
+    }
+  } else if (view === 'films') sub = items.length
+    ? 'Showing ' + (start + 1) + '–' + (start + slice.length) + ' of ' + items.length.toLocaleString() + '. Hover a poster for details, or tap one on a phone.'
+    : '';
+  else if (view === 'watched') sub = items.length
+    ? items.length + (items.length === 1 ? ' film' : ' films') + '. Hover a poster to Like or Dislike it for better recommendations.'
+    : 'Films you have seen.';
+  else if (!items.length) sub = 'Films you want to see.';
+  else sub = items.length + (items.length === 1 ? ' film' : ' films') + (pages > 1 ? ', showing ' + (start + 1) + '–' + (start + slice.length) : '') + '.';
+  intro.innerHTML = '<h1>' + titles[view] + '</h1>' + (sub ? '<p>' + esc(sub) + '</p>' : '');
+
+  if (!slice.length) {
+    var msg;
+    if (hasQuery && !catalogToolbar.hidden) {
+      var hasCatalogMatch = view !== 'films' && movies.some(function (m) { return matchesQuery(m, catalogQuery); });
+      msg = '<strong>No matching films</strong>No films matched "' + esc(catalogQuery.trim()) + '"' +
+        (view === 'films' ? '.' : ' in your ' + view + '.') +
+        (hasCatalogMatch
+          ? ' Matching films exist in <a href="#films">Films</a>, or you can still request a missing movie below.'
+          : ' Can\'t find the movie you are looking for? Submit a movie ticket with its details so an admin can review and add it.') +
+        '<div class="empty-actions"><button type="button" class="btn-ticket" id="openTicketModalBtn">Submit a movie ticket</button></div>';
+    } else if (view === 'recommendations') {
+      msg = '<strong>No recommendations yet</strong>Go to <a href="#watched">Watched</a> (or mark films as watched on <a href="#films">Films</a>) and press <strong>Like</strong> or <strong>Dislike</strong> so we can learn your taste.';
+    } else {
+      msg = view === 'watchlist'
+        ? '<strong>Your watchlist is empty</strong>Hover a poster on <a href="#films">Films</a> and press Add to watchlist.'
+        : view === 'watched'
+          ? '<strong>Nothing marked as watched yet</strong>Hover a poster on <a href="#films">Films</a> and press Mark as watched.'
+          : '<strong>No movies in the database yet</strong>Add some from the Admin Dashboard or import your dataset, then reload.';
+    }
+    grid.innerHTML = '<div class="empty">' + msg + '</div>';
+  } else if (view === 'recommendations') {
+    grid.innerHTML = slice.map(recCardHTML).join('');
+  } else if (view === 'watched') {
+    grid.innerHTML = slice.map(watchedCardHTML).join('');
+  } else {
+    grid.innerHTML = slice.map(cardHTML).join('');
+  }
+
+  if (pages > 1) {
+    pager.innerHTML = '<button class="pg" type="button" data-dir="-1" aria-label="Previous page"' + (page <= 1 ? ' disabled' : '') + '>← Previous</button>' +
+      '<span class="pn">Page ' + page + ' of ' + pages.toLocaleString() + '</span>' +
+      '<button class="pg" type="button" data-dir="1" aria-label="Next page"' + (page >= pages ? ' disabled' : '') + '>Next →</button>';
+    pager.hidden = false;
+  }
+  updateStates();
+}
+
+/* ---------- routing: #admin, #films, #films-2, #watchlist, #watched-3, #recommendations ---------- */
+function route() {
+  var h = location.hash.replace(/^#/, '');
+  var m = /^(admin|films|watchlist|watched|recommendations)(?:-(\d+))?$/.exec(h);
+  view = m ? m[1] : 'films';
+  if (view === 'admin' && !isAdmin()) {
+    view = 'films';
+  }
+  page = m && m[2] ? parseInt(m[2], 10) : 1;
+  if (view === 'recommendations' && status === 'ready' && (recState.dirty || recState.status === 'idle')) {
+    loadRecommendations();
+    return;
+  }
+  render();
+}
+function go(v, p) { location.hash = v + (p > 1 ? '-' + p : ''); }
+window.addEventListener('hashchange', function () { route(); window.scrollTo(0, 0); });
+navTabs.addEventListener('click', function (e) {
+  var link = e.target.closest('a[data-view]');
+  if (!link) return;
+  var targetHash = '#' + link.dataset.view;
+  if (location.hash === targetHash) {
+    e.preventDefault();
+    route();
+  }
+});
+
+/* ---------- saving ---------- */
+/* A movie is on the watchlist or watched, never both. Liked/disliked apply only to watched movies. */
+function toggle(field, id) {
+  var m = index[id];
+  if (!m) return;
+  if ((field === 'liked' || field === 'disliked') && !m.watched) {
+    toast('Mark "' + m.title + '" as watched before rating it');
+    return;
+  }
+
+  var before = {
+    inWatchlist: m.inWatchlist,
+    watched: m.watched,
+    liked: m.liked,
+    disliked: m.disliked
+  };
+  var turnOn = !m[field];
+
+  if (field === 'inWatchlist' || field === 'watched') {
+    var other = field === 'inWatchlist' ? 'watched' : 'inWatchlist';
+    m[field] = turnOn;
+    if (turnOn) m[other] = false;
+    if (!m.watched) {
+      m.liked = false;
+      m.disliked = false;
+    }
+  } else if (field === 'liked' || field === 'disliked') {
+    var otherReact = field === 'liked' ? 'disliked' : 'liked';
+    m[field] = turnOn;
+    if (turnOn) m[otherReact] = false;
+  }
+
+  if (field === 'watched' || field === 'liked' || field === 'disliked' || (field === 'inWatchlist' && before.watched)) {
+    recState.dirty = true;
+  }
+
+  var body = {
+    inWatchlist: m.inWatchlist,
+    watched: m.watched,
+    liked: m.liked,
+    disliked: m.disliked
+  };
+
+  if (view === 'films' || view === 'recommendations') updateStates(); else render();
+
+  if (field === 'inWatchlist') {
+    toast(turnOn ? 'Added ' + m.title + ' to your watchlist' : 'Removed ' + m.title + ' from your watchlist');
+  } else if (field === 'watched') {
+    toast(turnOn ? 'Marked ' + m.title + ' as watched' : 'Removed ' + m.title + ' from watched');
+  } else if (field === 'liked') {
+    toast(turnOn ? 'Liked ' + m.title : 'Removed like from ' + m.title);
+  } else {
+    toast(turnOn ? 'Disliked ' + m.title : 'Removed dislike from ' + m.title);
+  }
+
+  fetch(API + '/' + encodeURIComponent(id), {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  }).then(function (res) {
+    if (res.status === 401) {
+      var err = new Error('Session expired');
+      err.auth = true;
+      throw err;
+    }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (recState.dirty && view === 'recommendations') {
+      loadRecommendations();
+    }
+  }).catch(function (err) {
+    if (err && err.auth) {
+      showAuthGate('Your session expired. Please sign in again.');
+      return;
+    }
+    m.inWatchlist = before.inWatchlist;
+    m.watched = before.watched;
+    m.liked = before.liked;
+    m.disliked = before.disliked;
+    if (view === 'films' || view === 'recommendations') updateStates(); else render();
+    toast('Could not save that change. Is the server running?');
+  });
+}
+
+/* ---------- events ---------- */
+grid.addEventListener('click', function (e) {
+  if (e.target.closest('#openTicketModalBtn')) {
+    openTicketModal(catalogQuery.trim());
+    return;
+  }
+  var btn = e.target.closest('.btn');
+  if (btn) {
+    toggle(btn.dataset.act, btn.dataset.id);
+    return;
+  }
+  var card = e.target.closest('.card');
+  if (!card) return;
+  var wasOpen = card.classList.contains('open');
+  grid.querySelectorAll('.card.open').forEach(function (c) { c.classList.remove('open'); });
+  if (!wasOpen) card.classList.add('open');
+});
+document.addEventListener('click', function (e) {
+  if (!e.target.closest('.card')) grid.querySelectorAll('.card.open').forEach(function (c) { c.classList.remove('open'); });
+});
+
+pager.addEventListener('click', function (e) {
+  var b = e.target.closest('.pg');
+  if (!b || b.disabled) return;
+  go(view, page + parseInt(b.dataset.dir, 10));
+});
+
+/* Poster images: show them once loaded, drop them when missing so the generated art stays. */
+grid.addEventListener('load', function (e) {
+  if (e.target.tagName === 'IMG') e.target.classList.add('ok');
+}, true);
+grid.addEventListener('error', function (e) {
+  if (e.target.tagName === 'IMG') e.target.remove();
+}, true);
+
+/* ---------- Gemini chatbot ---------- */
+function setChatError(msg) {
+  if (msg) {
+    chatError.textContent = msg;
+    chatError.hidden = false;
+  } else {
+    chatError.textContent = '';
+    chatError.hidden = true;
+  }
+}
+
+function updateChatControls() {
+  chatClearBtn.hidden = chatHistory.length === 0;
+  chatClearBtn.disabled = chatBusy;
+  chatInput.disabled = false;
+  chatSendBtn.disabled = chatBusy;
+}
+
+function renderChatMessages() {
+  if (!chatHistory.length && !chatBusy) {
+    chatMessages.innerHTML = '<div class="chat-empty">Ask anything — just type your question below.</div>';
+    return;
+  }
+
+  var html = chatHistory.map(function (msg) {
+    return '<div class="chat-bubble ' + (msg.role === 'model' ? 'model' : 'user') + '">' + esc(msg.text) + '</div>';
+  }).join('');
+
+  if (chatBusy) {
+    html += '<div class="chat-bubble model pending">Thinking…</div>';
+  }
+
+  chatMessages.innerHTML = html;
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
+function openChatPopup() {
+  chatBusy = false;
+  setChatError('');
+  chatPopup.hidden = false;
+  if (chatFab) chatFab.hidden = true;
+  updateChatControls();
+  renderChatMessages();
+  chatInput.focus();
+}
+
+function closeChatPopup() {
+  if (!chatPopup) return;
+  chatPopup.hidden = true;
+  chatBusy = false;
+  setChatError('');
+  if (chatFab && currentUser) chatFab.hidden = false;
+}
+
+function sendChatMessage(rawText) {
+  if (chatBusy) return;
+  var text = String(rawText || '').trim();
+  if (!text) return;
+
+  chatHistory.push({ role: 'user', text: text });
+  setChatError('');
+  chatInput.value = '';
+  chatBusy = true;
+  updateChatControls();
+  renderChatMessages();
+
+  var payload = {
+    message: text,
+    previousInteractionId: chatInteractionId
+  };
+
+  fetch(CHAT_API, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }).then(function (res) {
+    if (res.status === 401) {
+      var err = new Error('Session expired');
+      err.auth = true;
+      throw err;
+    }
+    return res.json().catch(function () { return {}; }).then(function (data) {
+      if (!res.ok) {
+        if (res.status === 404 && !data.message) {
+          throw new Error('Chat API endpoint not found (404). Please restart the server.');
+        }
+        throw new Error(data.message || ('Could not get AI reply (HTTP ' + res.status + ').'));
+      }
+      return data;
+    });
+  }).then(function (data) {
+    if (data.interactionId) chatInteractionId = data.interactionId;
+    chatHistory.push({ role: 'model', text: data.reply || '' });
+  }).catch(function (err) {
+    chatHistory.pop();
+    if (err && err.auth) {
+      closeChatPopup();
+      showAuthGate('Your session expired. Please sign in again.');
+      return;
+    }
+    setChatError(err.message || 'Could not reach the AI assistant.');
+  }).finally(function () {
+    chatBusy = false;
+    updateChatControls();
+    renderChatMessages();
+    if (!chatPopup.hidden) chatInput.focus();
+  });
+}
+
+chatFab.addEventListener('click', openChatPopup);
+chatPopupClose.addEventListener('click', closeChatPopup);
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape' && !chatPopup.hidden) closeChatPopup();
+});
+chatClearBtn.addEventListener('click', function () {
+  if (chatBusy) return;
+  chatHistory = [];
+  chatInteractionId = null;
+  setChatError('');
+  updateChatControls();
+  renderChatMessages();
+  chatInput.focus();
+});
+chatForm.addEventListener('submit', function (e) {
+  e.preventDefault();
+  sendChatMessage(chatInput.value);
+});
+
+/* ---------- data loading & startup ---------- */
+function loadMovies() {
+  status = 'loading';
+  movies = [];
+  index = {};
+  updateCounts();
+  render();
+
+  fetch(API, { credentials: 'same-origin' }).then(function (res) {
+    if (res.status === 401) {
+      var err = new Error('Session expired');
+      err.auth = true;
+      throw err;
+    }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }).then(function (docs) {
+    movies = docs.map(normalize);
+    index = {};
+    movies.forEach(function (m) { index[m.id] = m; });
+    status = 'ready';
+    updateCounts();
+    if (view === 'recommendations') {
+      loadRecommendations();
+    } else {
+      render();
+    }
+  }).catch(function (err) {
+    if (err && err.auth) {
+      showAuthGate('Please sign in to view your movies.');
+      return;
+    }
+    status = 'error';
+    render();
+  });
+}
+
+setAuthMode('login');
+fetch(AUTH_API + '/me', { credentials: 'same-origin' }).then(function (res) {
+  if (res.status === 401) {
+    showAuthGate('');
+    return null;
+  }
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}).then(function (data) {
+  if (data && data.user) {
+    enterApp(data.user, false);
+  }
+}).catch(function () {
+  showAuthGate('Could not connect to the server. Make sure it is running.');
+});

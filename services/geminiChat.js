@@ -1,0 +1,153 @@
+const { GoogleGenAI } = require("@google/genai");
+
+const DEFAULT_MODEL = "gemini-3.5-flash-lite";
+
+function resolveModel(rawModel) {
+    const trimmed = typeof rawModel === "string" ? rawModel.trim() : "";
+    if (!trimmed) return DEFAULT_MODEL;
+    // Upgrade deprecated legacy 2.x/1.5 model IDs automatically
+    if (/^models\/?gemini-(1\.5|2\.0|2\.5)-/i.test(trimmed) || /^gemini-(1\.5|2\.0|2\.5)-/i.test(trimmed)) {
+        return DEFAULT_MODEL;
+    }
+    return trimmed.replace(/^models\//i, "");
+}
+
+function getGeminiConfig() {
+    const apiKey = typeof process.env.GEMINI_API_KEY === "string"
+        ? process.env.GEMINI_API_KEY.trim()
+        : "";
+    const model = resolveModel(process.env.GEMINI_MODEL);
+    return { apiKey, model };
+}
+
+function formatList(value) {
+    if (Array.isArray(value)) return value.map((x) => String(x).trim()).filter(Boolean).join(", ");
+    return value ? String(value).trim() : "";
+}
+
+function buildMovieSystemInstruction(movie) {
+    const baseRules = [
+        "You are Project Echo AI, a friendly and helpful assistant.",
+        "Answer any question the user asks clearly, conversationally, and concisely unless they ask for more detail.",
+        "For movie questions (plots, cast, themes, trivia, age suitability, or recommendations), avoid major plot spoilers unless the user explicitly asks for spoilers."
+    ];
+
+    if (!movie) {
+        return baseRules.join("\n");
+    }
+
+    const details = [
+        `Title: ${movie.title || "Unknown"}`,
+        movie.release_year ? `Release Year: ${movie.release_year}` : null,
+        formatList(movie.director) ? `Director: ${formatList(movie.director)}` : null,
+        formatList(movie.genres) ? `Genres: ${formatList(movie.genres)}` : null,
+        movie.runtime ? `Runtime: ${movie.runtime} minutes` : null,
+        movie.vote_average ? `Rating: ${movie.vote_average}/10` : null,
+        formatList(movie.keywords) ? `Keywords: ${formatList(movie.keywords)}` : null,
+        movie.overview ? `Overview: ${movie.overview}` : null
+    ].filter(Boolean);
+
+    return [
+        ...baseRules,
+        "",
+        "Optional movie context:",
+        details.join("\n")
+    ].join("\n");
+}
+
+function extractApiErrorMessage(error) {
+    if (typeof error?.body === "string" && error.body.trim()) {
+        try {
+            const parsed = JSON.parse(error.body);
+            const item = Array.isArray(parsed) ? parsed[0] : parsed;
+            if (typeof item?.error?.message === "string" && item.error.message.trim()) {
+                return item.error.message.trim();
+            }
+            if (typeof item?.message === "string" && item.message.trim()) {
+                return item.message.trim();
+            }
+        } catch (_) {
+            // Fall through to default SDK error message
+        }
+    }
+    if (typeof error?.error?.message === "string" && error.error.message.trim()) {
+        return error.error.message.trim();
+    }
+    if (typeof error?.message === "string" && error.message.trim()) {
+        return error.message.trim();
+    }
+    return "Gemini Interactions API request failed.";
+}
+
+function extractOutputText(interaction) {
+    if (typeof interaction?.output_text === "string" && interaction.output_text.trim()) {
+        return interaction.output_text.trim();
+    }
+    const steps = Array.isArray(interaction?.steps) ? interaction.steps : [];
+    const chunks = [];
+    for (let i = steps.length - 1; i >= 0; i--) {
+        const step = steps[i];
+        if (step?.type !== "model_output") continue;
+        const content = Array.isArray(step.content) ? step.content : [];
+        const text = content
+            .filter((part) => part?.type === "text" && typeof part.text === "string")
+            .map((part) => part.text)
+            .join("");
+        if (text) chunks.unshift(text);
+        break;
+    }
+    return chunks.join("").trim();
+}
+
+/**
+ * Send a general or movie-contextualized chat turn via the Gemini Interactions API.
+ */
+async function askGemini({ message, movie = null, previousInteractionId = null, clientOverride = null }) {
+    const { apiKey, model } = getGeminiConfig();
+    if (!apiKey && !clientOverride) {
+        const err = new Error("Gemini API is not configured. Set GEMINI_API_KEY in APIkey.env or .env and restart the server.");
+        err.statusCode = 503;
+        err.isAppError = true;
+        throw err;
+    }
+
+    const client = clientOverride || new GoogleGenAI({ apiKey });
+    const params = {
+        model,
+        system_instruction: buildMovieSystemInstruction(movie),
+        input: message
+    };
+    if (typeof previousInteractionId === "string" && previousInteractionId.trim()) {
+        params.previous_interaction_id = previousInteractionId.trim();
+    }
+
+    try {
+        const interaction = await client.interactions.create(params);
+        const reply = extractOutputText(interaction);
+        if (!reply) {
+            const err = new Error("Gemini returned an empty response.");
+            err.statusCode = 502;
+            err.isAppError = true;
+            throw err;
+        }
+        return {
+            reply,
+            model,
+            interactionId: interaction.id || null
+        };
+    } catch (error) {
+        if (error?.isAppError) throw error;
+        const status = Number(error?.statusCode ?? error?.status);
+        const err = new Error(extractApiErrorMessage(error));
+        err.statusCode = status === 401 || status === 403 ? 502 : status >= 400 && status < 500 ? 400 : 502;
+        throw err;
+    }
+}
+
+module.exports = {
+    DEFAULT_MODEL,
+    resolveModel,
+    getGeminiConfig,
+    askGemini,
+    buildMovieSystemInstruction
+};

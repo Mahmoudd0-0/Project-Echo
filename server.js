@@ -1,4 +1,5 @@
 const express = require("express");
+const compression = require("compression");
 const fs = require("fs");
 const path = require("path");
 
@@ -31,10 +32,20 @@ const authRoutes = require("./routes/authRoutes");
 const movieRoutes = require("./routes/movieRoutes");
 const ticketRoutes = require("./routes/ticketRoutes");
 const chatRoutes = require("./routes/chatRoutes");
+const trailerRoutes = require("./routes/trailerRoutes");
 
 const app = express();
 
+app.disable("x-powered-by");
+app.use(compression());
 app.use(express.json());
+
+// API payloads carry per-user watchlist flags, so they must stay private, but
+// ETag revalidation lets repeat loads return a tiny 304 instead of the catalog.
+app.use("/api", (req, res, next) => {
+    res.set("Cache-Control", "private, no-cache");
+    next();
+});
 
 // Ensure MongoDB is connected before handling API requests (required on serverless cold starts)
 app.use("/api", async (req, res, next) => {
@@ -50,16 +61,21 @@ app.use("/api/auth", authRoutes);
 app.use("/api/movies", movieRoutes);
 app.use("/api/tickets", ticketRoutes);
 app.use("/api/chat", chatRoutes);
+app.use("/api/trailer", trailerRoutes);
 app.use("/api", (req, res) => {
     res.status(404).json({ message: "API endpoint not found." });
 });
 
-// Serve the frontend (public/index.html, style.css, script.js) without stale browser caching
+// Serve the frontend (public/index.html, style.css, script.js).
+// ETags let browsers revalidate cheaply (304) instead of downloading every asset again.
 app.use(express.static(path.join(__dirname, "public"), {
-    etag: false,
-    lastModified: false,
-    setHeaders: (res) => {
-        res.setHeader("Cache-Control", "no-store");
+    etag: true,
+    lastModified: true,
+    maxAge: 0,
+    setHeaders: (res, filePath) => {
+        res.setHeader("Cache-Control", filePath.endsWith("index.html")
+            ? "no-cache"
+            : "public, max-age=0, must-revalidate");
     }
 }));
 

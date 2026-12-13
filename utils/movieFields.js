@@ -51,8 +51,77 @@ function buildMoviePayload(body = {}) {
     return payload;
 }
 
+/**
+ * Validate only the metadata fields present in an admin edit payload.
+ * Leaving a numeric field blank keeps its current value.
+ */
+function buildMoviePatch(body = {}) {
+    const patch = {};
+
+    if (body.title !== undefined) {
+        const title = typeof body.title === "string" ? body.title.trim() : "";
+        if (!title) {
+            throw new Error("Movie title is required.");
+        }
+        patch.title = title;
+    }
+    if (body.director !== undefined) {
+        patch.director = body.director == null ? "" : String(body.director).trim();
+    }
+    if (body.genres !== undefined) {
+        patch.genres = parseGenres(body.genres);
+    }
+    if (body.overview !== undefined) {
+        patch.overview = body.overview == null ? "" : String(body.overview).trim();
+    }
+    if (body.poster_url !== undefined) {
+        patch.poster_url = body.poster_url == null ? "" : String(body.poster_url).trim();
+    }
+
+    const releaseYear = parseOptionalNumber(body.release_year, "Release year", 1888, 2100);
+    if (releaseYear !== undefined) patch.release_year = Math.round(releaseYear);
+
+    const runtime = parseOptionalNumber(body.runtime, "Runtime", 1, 1500);
+    if (runtime !== undefined) patch.runtime = Math.round(runtime);
+
+    const voteAverage = parseOptionalNumber(body.vote_average, "Rating", 0, 10);
+    if (voteAverage !== undefined) patch.vote_average = voteAverage;
+
+    return patch;
+}
+
+/* Fields the browser actually renders. Keeping the list payload small matters:
+   the catalog is ~1,100 films and full documents carry unused TMDB metadata. */
+const PUBLIC_MOVIE_FIELDS = [
+    "title",
+    "director",
+    "release_year",
+    "genres",
+    "runtime",
+    "vote_average",
+    "overview",
+    "poster_url"
+];
+const PUBLIC_MOVIE_SELECT = PUBLIC_MOVIE_FIELDS.join(" ");
+
+function pickPublicMovie(movie) {
+    if (!movie) return movie;
+    const out = {};
+    if (movie._id !== undefined) out._id = movie._id;
+    for (const field of PUBLIC_MOVIE_FIELDS) {
+        if (movie[field] !== undefined) out[field] = movie[field];
+    }
+    for (const flag of ["inWatchlist", "watched", "liked", "disliked"]) {
+        if (movie[flag] !== undefined) out[flag] = movie[flag];
+    }
+    return out;
+}
+
 module.exports = {
     parseGenres,
     parseOptionalNumber,
-    buildMoviePayload
+    buildMoviePayload,
+    buildMoviePatch,
+    PUBLIC_MOVIE_SELECT,
+    pickPublicMovie
 };

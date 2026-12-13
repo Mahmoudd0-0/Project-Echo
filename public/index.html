@@ -3,10 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Browse 1,100+ films, track your watchlist, watch trailers, and get AI-powered recommendations on Project Echo.">
   <title>Project Echo</title>
   <link rel="icon" type="image/png" href="logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://image.tmdb.org" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -233,6 +235,52 @@
           <button class="auth-submit" id="ticketSubmit" type="submit">Submit movie ticket</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop movie-backdrop" id="movieModal" hidden role="dialog" aria-modal="true" aria-labelledby="movieModalTitle">
+    <div class="modal-card movie-modal-card">
+      <div class="modal-head">
+        <div class="movie-modal-titles">
+          <h2 id="movieModalTitle">Movie</h2>
+          <div class="movie-modal-meta" id="movieModalMeta"></div>
+        </div>
+        <button type="button" class="modal-close" id="movieModalClose" aria-label="Close movie details">×</button>
+      </div>
+      <div class="movie-detail">
+        <div class="movie-detail-poster" id="movieModalPoster"></div>
+        <div class="movie-detail-body">
+          <div class="movie-facts" id="movieModalFacts"></div>
+          <div class="movie-detail-genres" id="movieModalGenres"></div>
+          <p class="movie-plot-label" id="moviePlotLabel">Plot</p>
+          <div class="movie-plot-scroll" id="moviePlotScroll" tabindex="0" aria-label="Plot summary">
+            <p class="movie-plot" id="movieModalPlot"></p>
+          </div>
+        </div>
+      </div>
+      <div class="movie-actions" id="movieModalActions"></div>
+      <div class="movie-ai">
+        <form class="movie-ai-form" id="movieAiForm">
+          <label class="movie-ai-label" for="movieAiInput">Ask AI about this film</label>
+          <div class="movie-ai-row">
+            <input id="movieAiInput" type="text" maxlength="2000" autocomplete="off" placeholder="e.g. What makes this film worth watching?">
+            <button class="trailer-btn movie-ai-btn" id="movieAiBtn" type="submit">Ask</button>
+          </div>
+        </form>
+        <div class="movie-ai-answer" id="movieAiAnswer" role="status" aria-live="polite" hidden></div>
+      </div>
+      <div class="movie-similar" id="movieSimilar" hidden>
+        <h3 class="movie-similar-title">More like this</h3>
+        <div class="similar-grid" id="similarGrid"></div>
+      </div>
+      <div class="movie-trailer">
+        <div class="trailer-bar">
+          <button type="button" class="trailer-btn" id="watchTrailerBtn">▶ Watch trailer</button>
+          <a class="trailer-link" id="trailerLink" href="#" target="_blank" rel="noopener" hidden>Open on YouTube ↗</a>
+        </div>
+        <p class="trailer-note" id="trailerNote" hidden></p>
+        <div class="trailer-frame" id="trailerFrame" hidden></div>
+      </div>
     </div>
   </div>
 

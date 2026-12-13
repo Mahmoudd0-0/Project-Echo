@@ -4,8 +4,13 @@ const router = express.Router();
 const Movie = require("../models/Movie");
 const User = require("../models/User");
 const { requireAuth, requireAdmin } = require("../middleware/auth");
-const { invalidateModelCache, recommendForUser } = require("../services/recommender");
-const { buildMoviePayload } = require("../utils/movieFields");
+const { invalidateModelCache, recommendForUser, similarTo } = require("../services/recommender");
+const {
+    buildMoviePayload,
+    buildMoviePatch,
+    PUBLIC_MOVIE_SELECT,
+    pickPublicMovie
+} = require("../utils/movieFields");
 
 router.use(requireAuth);
 
@@ -36,7 +41,7 @@ function withUserState(movieDoc, sets) {
 // 1. Get all movies with the signed-in user's watchlist, watched, liked & disliked state
 router.get("/", async (req, res) => {
     try {
-        const movies = await Movie.find().lean();
+        const movies = await Movie.find().select(PUBLIC_MOVIE_SELECT).lean();
         const sets = buildUserSets(req.user);
         res.json(movies.map((m) => withUserState(m, sets)));
     } catch (error) {
@@ -67,7 +72,7 @@ router.get("/recommendations", async (req, res) => {
             likedCount: rec.likedCount,
             dislikedCount: rec.dislikedCount,
             results: rec.results.map((item) => ({
-                ...withUserState(item.movie, sets),
+                ...withUserState(pickPublicMovie(item.movie), sets),
                 similarity: item.similarity,
                 matchPercent: item.matchPercent,
                 becauseOf: item.becauseOf,
@@ -79,10 +84,39 @@ router.get("/recommendations", async (req, res) => {
     }
 });
 
-// 3. Get one movie by ID with the signed-in user's state
+// 3. Get films similar to a given movie (content-based, powers "More like this")
+router.get("/:id/similar", async (req, res) => {
+    try {
+        const movies = await Movie.find().lean();
+        const target = movies.find((movie) => String(movie._id) === String(req.params.id));
+        if (!target) {
+            return res.status(404).json({ message: "Movie not found" });
+        }
+
+        const requestedLimit = Number(req.query.limit);
+        const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+            ? Math.min(12, Math.round(requestedLimit))
+            : 6;
+
+        const sets = buildUserSets(req.user);
+        const results = similarTo({ movies, movieId: target._id, limit });
+
+        res.json({
+            results: results.map((item) => ({
+                ...withUserState(pickPublicMovie(item.movie), sets),
+                similarity: item.similarity,
+                matchPercent: item.matchPercent
+            }))
+        });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+});
+
+// 4. Get one movie by ID with the signed-in user's state
 router.get("/:id", async (req, res) => {
     try {
-        const movie = await Movie.findById(req.params.id).lean();
+        const movie = await Movie.findById(req.params.id).select(PUBLIC_MOVIE_SELECT).lean();
 
         if (!movie) {
             return res.status(404).json({ message: "Movie not found" });
@@ -98,7 +132,7 @@ router.get("/:id", async (req, res) => {
     }
 });
 
-// 4. Add a new movie (Admin only)
+// 5. Add a new movie (Admin only)
 router.post("/", requireAdmin, async (req, res) => {
     try {
         const body = req.body || {};
@@ -127,7 +161,7 @@ router.post("/", requireAdmin, async (req, res) => {
         }
 
         res.status(201).json({
-            ...savedMovie.toObject(),
+            ...pickPublicMovie(savedMovie.toObject()),
             inWatchlist: wantWatchlist,
             watched: wantWatched,
             liked: false,
@@ -138,25 +172,28 @@ router.post("/", requireAdmin, async (req, res) => {
     }
 });
 
-// 5. Update a movie (user-specific watchlist/watched/liked/disliked state; metadata edits require admin)
+// 6. Update a movie (user-specific watchlist/watched/liked/disliked state; metadata edits require admin)
 router.put("/:id", async (req, res) => {
     try {
         const { inWatchlist, watched, liked, disliked, ...movieFields } = req.body || {};
+        const hasMetadataEdits = Object.keys(movieFields).length > 0;
 
-        if (Object.keys(movieFields).length > 0 && req.user.role !== "admin") {
+        if (hasMetadataEdits && req.user.role !== "admin") {
             return res.status(403).json({ message: "Admin access required to edit movie metadata." });
         }
 
+        const metadataPatch = hasMetadataEdits ? buildMoviePatch(movieFields) : {};
+
         let movie;
-        if (Object.keys(movieFields).length > 0) {
+        if (Object.keys(metadataPatch).length > 0) {
             movie = await Movie.findByIdAndUpdate(
                 req.params.id,
-                movieFields,
+                metadataPatch,
                 { new: true, runValidators: true }
-            ).lean();
+            ).select(PUBLIC_MOVIE_SELECT).lean();
             invalidateModelCache();
         } else {
-            movie = await Movie.findById(req.params.id).lean();
+            movie = await Movie.findById(req.params.id).select(PUBLIC_MOVIE_SELECT).lean();
         }
 
         if (!movie) {
@@ -237,7 +274,7 @@ router.put("/:id", async (req, res) => {
     }
 });
 
-// 6. Delete a movie permanently (Admin only)
+// 7. Delete a movie permanently (Admin only)
 router.delete("/:id", requireAdmin, async (req, res) => {
     try {
         const deletedMovie = await Movie.findByIdAndDelete(req.params.id);

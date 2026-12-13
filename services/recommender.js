@@ -298,9 +298,64 @@ function recommendForUser({ movies, watchedSet, likedSet, dislikedSet, limit = 2
     };
 }
 
+function jaccardSimilarity(listA = [], listB = []) {
+    const a = new Set(listA.map((x) => String(x).toLowerCase()).filter(Boolean));
+    const b = new Set(listB.map((x) => String(x).toLowerCase()).filter(Boolean));
+    if (!a.size || !b.size) return 0;
+    let shared = 0;
+    for (const value of a) {
+        if (b.has(value)) shared++;
+    }
+    return shared / (a.size + b.size - shared);
+}
+
+function sharesValue(first, second) {
+    for (const [value] of first) {
+        if (second.has(value)) return true;
+    }
+    return false;
+}
+
+/**
+ * Content-based "more like this": combine overview/keyword cosine similarity
+ * with genre overlap and director match. Pure cosine over sparse text scores
+ * every pair low, so genre/director signals keep the ranking meaningful.
+ * Complements recommendForUser, which is taste-based.
+ */
+function similarTo({ movies, movieId, limit = 6 }) {
+    const model = getModel(movies);
+    const target = model.byId.get(String(movieId));
+    if (!target) return [];
+
+    const results = [];
+    for (const candidate of model.features) {
+        if (candidate.id === target.id) continue;
+
+        const textSim = cosineSimilarity(target, candidate);
+        const genreSim = jaccardSimilarity(target.genresList, candidate.genresList);
+        const directorSim = sharesValue(target.directorLower, candidate.directorLower) ? 1 : 0;
+        const score = Math.min(1, 0.55 * textSim + 0.35 * genreSim + 0.1 * directorSim);
+        if (score <= 0.01) continue;
+
+        results.push({
+            movie: candidate.movie,
+            similarity: Number(score.toFixed(4)),
+            matchPercent: Math.min(99, Math.max(1, Math.round(score * 100)))
+        });
+    }
+
+    results.sort((a, b) => {
+        if (b.similarity !== a.similarity) return b.similarity - a.similarity;
+        return (Number(b.movie.vote_average) || 0) - (Number(a.movie.vote_average) || 0);
+    });
+
+    return results.slice(0, Math.max(1, limit));
+}
+
 module.exports = {
     invalidateModelCache,
     recommendForUser,
+    similarTo,
     extractMovieFeature,
     cosineSimilarity
 };

@@ -487,6 +487,7 @@ header.bar .wrap {
 }
 .catalog-toolbar[hidden],
 .catalog-match[hidden],
+.catalog-sort-wrap[hidden],
 .btn-clear[hidden] { display: none; }
 .catalog-search-wrap {
   display: flex;
@@ -514,6 +515,31 @@ header.bar .wrap {
   color: var(--muted);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
+}
+.catalog-sort-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.catalog-sort-label {
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.catalog-sort {
+  padding: 9px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+  max-width: 230px;
+}
+.catalog-sort:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .grid {

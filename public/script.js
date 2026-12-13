@@ -152,6 +152,7 @@ var index = {};
 var status = 'loading';   // 'loading' | 'ready' | 'error'
 var view = 'films', page = 1;
 var catalogQuery = '';
+var sortKey = 'default';
 var recState = {
   status: 'idle', // 'idle' | 'loading' | 'ready' | 'error'
   dirty: true,
@@ -196,6 +197,8 @@ var catalogToolbar = document.getElementById('catalogToolbar');
 var catalogSearch = document.getElementById('catalogSearch');
 var catalogSearchClear = document.getElementById('catalogSearchClear');
 var catalogSearchCount = document.getElementById('catalogSearchCount');
+var catalogSortWrap = document.getElementById('catalogSortWrap');
+var catalogSort = document.getElementById('catalogSort');
 var grid = document.getElementById('grid');
 var pager = document.getElementById('pager');
 
@@ -283,6 +286,7 @@ function showAuthGate(message) {
   selectedMovieId = null;
   confirmDeleteId = null;
   catalogQuery = '';
+  sortKey = 'default';
   adminQuery = '';
   tickets = [];
   ticketStatus = 'idle';
@@ -305,6 +309,7 @@ function showAuthGate(message) {
     results: []
   };
   if (catalogSearch) catalogSearch.value = '';
+  if (catalogSort) catalogSort.value = 'default';
   if (adminSearch) adminSearch.value = '';
   if (catalogToolbar) catalogToolbar.hidden = true;
   addMovieForm.reset();
@@ -416,6 +421,30 @@ logoutBtn.addEventListener('click', function () {
   });
 });
 
+/* Sort catalog lists by rating, release year or title. Missing values count as lowest. */
+function sortMovies(list, key) {
+  if (!key || key === 'default') return list;
+  var parts = key.split('-');
+  var field = parts[0];
+  var dir = parts[1] === 'asc' ? 1 : -1;
+  return list.slice().sort(function (a, b) {
+    var av, bv;
+    if (field === 'title') {
+      av = String(a.title || '').toLowerCase();
+      bv = String(b.title || '').toLowerCase();
+    } else {
+      av = Number(a[field]) || 0;
+      bv = Number(b[field]) || 0;
+    }
+    if (av < bv) return -1 * dir;
+    if (av > bv) return 1 * dir;
+    // Keep ties in a predictable alphabetical order
+    var at = String(a.title || '').toLowerCase();
+    var bt = String(b.title || '').toLowerCase();
+    return at < bt ? -1 : at > bt ? 1 : 0;
+  });
+}
+
 function itemsFor(v) {
   var list = movies;
   if (v === 'watchlist') list = movies.filter(function (m) { return m.inWatchlist; });
@@ -432,7 +461,7 @@ function itemsFor(v) {
   if (catalogQuery.trim()) {
     list = list.filter(function (m) { return matchesQuery(m, catalogQuery); });
   }
-  return list;
+  return sortMovies(list, sortKey);
 }
 
 /* ---------- admin dashboard ---------- */
@@ -1024,6 +1053,12 @@ catalogSearchClear.addEventListener('click', function () {
   catalogSearch.focus();
 });
 
+catalogSort.addEventListener('change', function () {
+  sortKey = catalogSort.value;
+  page = 1;
+  render();
+});
+
 adminMovieList.addEventListener('click', function (e) {
   var item = e.target.closest('.admin-item');
   if (!item) return;
@@ -1342,6 +1377,7 @@ function render() {
   catalogToolbar.hidden = (view === 'recommendations' && recState.recStatus === 'empty');
   var hasQuery = catalogQuery.trim() !== '';
   catalogSearchClear.hidden = !hasQuery;
+  if (catalogSortWrap) catalogSortWrap.hidden = view === 'recommendations';
 
   var items = itemsFor(view);
   if (hasQuery && !catalogToolbar.hidden) {

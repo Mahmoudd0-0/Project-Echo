@@ -64,6 +64,18 @@
           <input id="catalogSearch" type="search" placeholder="Search films by title, director, genre, or year…" aria-label="Search films">
           <button type="button" class="btn-ghost btn-clear" id="catalogSearchClear" hidden>Clear</button>
         </div>
+        <div class="catalog-sort-wrap" id="catalogSortWrap">
+          <label class="catalog-sort-label" for="catalogSort">Sort by</label>
+          <select id="catalogSort" class="catalog-sort" aria-label="Sort films">
+            <option value="default">Default order</option>
+            <option value="rating-desc">Rating: highest first</option>
+            <option value="rating-asc">Rating: lowest first</option>
+            <option value="year-desc">Year: newest first</option>
+            <option value="year-asc">Year: oldest first</option>
+            <option value="title-asc">Name: A to Z</option>
+            <option value="title-desc">Name: Z to A</option>
+          </select>
+        </div>
         <span class="catalog-match" id="catalogSearchCount" hidden></span>
       </div>
       <section class="grid" id="grid" aria-label="Films"></section>

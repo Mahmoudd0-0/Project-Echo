@@ -229,7 +229,10 @@ var catalogSearchClear = document.getElementById('catalogSearchClear');
 var catalogSearchCount = document.getElementById('catalogSearchCount');
 var catalogSortWrap = document.getElementById('catalogSortWrap');
 var catalogSort = document.getElementById('catalogSort');
+var toolbarRequestBtn = document.getElementById('toolbarRequestBtn');
 var grid = document.getElementById('grid');
+var searchRequestBar = document.getElementById('searchRequestBar');
+var searchRequestBtn = document.getElementById('searchRequestBtn');
 var pager = document.getElementById('pager');
 
 var adminPanel = document.getElementById('adminPanel');
@@ -253,6 +256,29 @@ var ticketForm = document.getElementById('ticketForm');
 var ticketError = document.getElementById('ticketError');
 var ticketCancel = document.getElementById('ticketCancel');
 var ticketSubmit = document.getElementById('ticketSubmit');
+var tTitleInput = document.getElementById('tTitle');
+var tDirectorInput = document.getElementById('tDirector');
+var tYearInput = document.getElementById('tYear');
+var tRuntimeInput = document.getElementById('tRuntime');
+var tRatingInput = document.getElementById('tRating');
+var tGenresInput = document.getElementById('tGenres');
+var tPosterInput = document.getElementById('tPoster');
+var tOverviewInput = document.getElementById('tOverview');
+var tmdbAutocomplete = document.getElementById('tmdbAutocomplete');
+var tmdbSearchBtn = document.getElementById('tmdbSearchBtn');
+var tmdbStatusEl = document.getElementById('tmdbStatus');
+var tmdbResultsEl = document.getElementById('tmdbResults');
+var tmdbState = {
+  timer: null,
+  searchSeq: 0,
+  detailSeq: 0,
+  controller: null,
+  matches: [],
+  dropdownOpen: false,
+  lastQuery: '',
+  selectedId: null,
+  detailsCache: {}
+};
 
 var movieModal = document.getElementById('movieModal');
 var movieModalClose = document.getElementById('movieModalClose');
@@ -705,17 +731,247 @@ function setTicketError(msg) {
   }
 }
 
+function setTmdbStatus(msg, tone) {
+  if (!tmdbStatusEl) return;
+  tmdbStatusEl.textContent = msg || '';
+  tmdbStatusEl.hidden = !msg;
+  tmdbStatusEl.classList.remove('success', 'error');
+  if (tone === 'success' || tone === 'error') {
+    tmdbStatusEl.classList.add(tone);
+  }
+}
+
+function openTmdbDropdown() {
+  if (!tmdbState.matches.length) return;
+  tmdbState.dropdownOpen = true;
+  renderTmdbResults();
+}
+
+function closeTmdbDropdown() {
+  tmdbState.dropdownOpen = false;
+  if (tmdbResultsEl) tmdbResultsEl.hidden = true;
+  if (tTitleInput) tTitleInput.setAttribute('aria-expanded', 'false');
+}
+
+function renderTmdbResults() {
+  if (!tmdbResultsEl) return;
+  if (!tmdbState.matches.length || !tmdbState.dropdownOpen) {
+    tmdbResultsEl.hidden = true;
+    tmdbResultsEl.innerHTML = '';
+    if (tTitleInput) tTitleInput.setAttribute('aria-expanded', 'false');
+    return;
+  }
+
+  tmdbResultsEl.innerHTML = tmdbState.matches.slice(0, 3).map(function (item) {
+    var isSelected = Number(item.tmdbId) === Number(tmdbState.selectedId);
+    var thumbUrl = item.poster_url
+      ? item.poster_url.replace(/\/t\/p\/[^/]+\//, '/t/p/w92/')
+      : '';
+    var thumbHtml = thumbUrl
+      ? '<img class="tmdb-result-thumb" src="' + esc(thumbUrl) + '" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">'
+      : '<span class="tmdb-result-placeholder" aria-hidden="true">Film</span>';
+    var yearText = item.release_year ? String(item.release_year) : 'Year unknown';
+    var dirText = item.director ? ('Dir. ' + item.director) : 'Director unknown';
+    var subText = yearText + ' · ' + dirText;
+    return '<button type="button" class="tmdb-result" role="option" aria-selected="' + (isSelected ? 'true' : 'false') + '" data-tmdb-id="' + esc(item.tmdbId) + '">' +
+      thumbHtml +
+      '<span class="tmdb-result-main">' +
+        '<span class="tmdb-result-title">' + esc(item.title) + '</span>' +
+        '<span class="tmdb-result-meta">' + esc(subText) + '</span>' +
+      '</span>' +
+      '<span class="tmdb-result-pick">' + (isSelected ? 'Selected' : 'Autofill') + '</span>' +
+    '</button>';
+  }).join('');
+  tmdbResultsEl.hidden = false;
+  if (tTitleInput) tTitleInput.setAttribute('aria-expanded', 'true');
+}
+
+function applyTmdbDetails(details) {
+  if (!details) return;
+  if (details.title) {
+    tTitleInput.value = details.title;
+  }
+  tDirectorInput.value = details.director || '';
+  tYearInput.value = details.release_year != null ? String(details.release_year) : '';
+  tRuntimeInput.value = details.runtime != null ? String(details.runtime) : '';
+  tRatingInput.value = details.vote_average != null ? String(details.vote_average) : '';
+  tGenresInput.value = Array.isArray(details.genres) ? details.genres.join(', ') : (details.genres || '');
+  tPosterInput.value = details.poster_url || '';
+  tOverviewInput.value = details.overview || '';
+
+  tmdbState.selectedId = details.tmdbId || null;
+  tmdbState.lastQuery = (details.title || '').trim().toLowerCase();
+  if (details.tmdbId) {
+    tmdbState.detailsCache[details.tmdbId] = details;
+  }
+
+  closeTmdbDropdown();
+
+  var label = details.title + (details.release_year ? ' (' + details.release_year + ')' : '');
+  if (details.director) label += ' · Dir. ' + details.director;
+  setTmdbStatus('Auto-filled from TMDB: ' + label + '.', 'success');
+}
+
+function resetTmdbState() {
+  clearTimeout(tmdbState.timer);
+  tmdbState.timer = null;
+  tmdbState.searchSeq++;
+  tmdbState.detailSeq++;
+  if (tmdbState.controller) {
+    try { tmdbState.controller.abort(); } catch (e) {}
+    tmdbState.controller = null;
+  }
+  tmdbState.matches = [];
+  tmdbState.dropdownOpen = false;
+  tmdbState.lastQuery = '';
+  tmdbState.selectedId = null;
+  if (tmdbSearchBtn) {
+    tmdbSearchBtn.disabled = false;
+    tmdbSearchBtn.textContent = 'Autofill with TMDB';
+  }
+  setTmdbStatus('', '');
+  renderTmdbResults();
+}
+
+function selectTmdbMatch(tmdbId) {
+  if (!tmdbId) return;
+  if (tmdbState.detailsCache[tmdbId]) {
+    applyTmdbDetails(tmdbState.detailsCache[tmdbId]);
+    return;
+  }
+
+  var detailSeq = ++tmdbState.detailSeq;
+  tmdbState.selectedId = tmdbId;
+  renderTmdbResults();
+  setTmdbStatus('Loading movie details from TMDB…', '');
+
+  fetch(TICKETS_API + '/tmdb/movie/' + encodeURIComponent(tmdbId), {
+    credentials: 'same-origin'
+  }).then(function (res) {
+    if (res.status === 401) {
+      var err = new Error('Session expired');
+      err.auth = true;
+      throw err;
+    }
+    return res.json().catch(function () { return {}; }).then(function (data) {
+      if (!res.ok) throw new Error(data.message || 'Could not load TMDB movie details.');
+      return data;
+    });
+  }).then(function (data) {
+    if (detailSeq !== tmdbState.detailSeq || ticketModal.hidden) return;
+    if (!data || !data.details) throw new Error('Could not load TMDB movie details.');
+    applyTmdbDetails(data.details);
+  }).catch(function (err) {
+    if (err && err.auth) {
+      closeTicketModal();
+      showAuthGate('Your session expired. Please sign in again.');
+      return;
+    }
+    if (detailSeq !== tmdbState.detailSeq || ticketModal.hidden) return;
+    setTmdbStatus(err.message || 'Could not load movie details from TMDB.', 'error');
+  });
+}
+
+function lookupTmdb(rawQuery) {
+  var query = String(rawQuery || '').trim();
+  if (tmdbState.controller) {
+    try { tmdbState.controller.abort(); } catch (e) {}
+    tmdbState.controller = null;
+  }
+  var searchSeq = ++tmdbState.searchSeq;
+  tmdbState.detailSeq++;
+
+  if (!query || query.length < 2) {
+    tmdbState.matches = [];
+    tmdbState.dropdownOpen = false;
+    tmdbState.lastQuery = '';
+    tmdbState.selectedId = null;
+    if (tmdbSearchBtn) {
+      tmdbSearchBtn.disabled = false;
+      tmdbSearchBtn.textContent = 'Autofill with TMDB';
+    }
+    setTmdbStatus('', '');
+    renderTmdbResults();
+    return;
+  }
+
+  var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  tmdbState.controller = controller;
+  tmdbState.lastQuery = query.toLowerCase();
+  if (tmdbSearchBtn) {
+    tmdbSearchBtn.disabled = true;
+    tmdbSearchBtn.textContent = 'Searching…';
+  }
+  setTmdbStatus('Searching TMDB for "' + query + '"…', '');
+
+  var fetchOpts = { credentials: 'same-origin' };
+  if (controller) fetchOpts.signal = controller.signal;
+
+  fetch(TICKETS_API + '/tmdb/search?q=' + encodeURIComponent(query), fetchOpts).then(function (res) {
+    if (res.status === 401) {
+      var err = new Error('Session expired');
+      err.auth = true;
+      throw err;
+    }
+    return res.json().catch(function () { return {}; }).then(function (data) {
+      if (!res.ok) throw new Error(data.message || 'Could not search TMDB.');
+      return data;
+    });
+  }).then(function (data) {
+    if (searchSeq !== tmdbState.searchSeq || ticketModal.hidden) return;
+    var results = Array.isArray(data && data.results) ? data.results.slice(0, 3) : [];
+    if (!results.length) {
+      tmdbState.matches = [];
+      tmdbState.dropdownOpen = false;
+      tmdbState.selectedId = null;
+      renderTmdbResults();
+      setTmdbStatus('No matching movie found on TMDB. You can fill in the details manually.', '');
+      return;
+    }
+    results.forEach(function (item) {
+      if (item && item.tmdbId) {
+        tmdbState.detailsCache[item.tmdbId] = item;
+      }
+    });
+    tmdbState.matches = results;
+    tmdbState.selectedId = null;
+    openTmdbDropdown();
+    setTmdbStatus('Select a movie from the TMDB dropdown to autofill.', '');
+  }).catch(function (err) {
+    if (err && err.name === 'AbortError') return;
+    if (err && err.auth) {
+      closeTicketModal();
+      showAuthGate('Your session expired. Please sign in again.');
+      return;
+    }
+    if (searchSeq !== tmdbState.searchSeq || ticketModal.hidden) return;
+    setTmdbStatus(err.message || 'Could not search TMDB.', 'error');
+  }).finally(function () {
+    if (searchSeq !== tmdbState.searchSeq) return;
+    tmdbState.controller = null;
+    if (tmdbSearchBtn) {
+      tmdbSearchBtn.disabled = false;
+      tmdbSearchBtn.textContent = 'Autofill with TMDB';
+    }
+  });
+}
+
 function openTicketModal(prefillTitle) {
+  resetTmdbState();
   ticketForm.reset();
   setTicketError('');
-  var titleInput = document.getElementById('tTitle');
-  if (prefillTitle) titleInput.value = prefillTitle;
+  var cleanTitle = typeof prefillTitle === 'string' ? prefillTitle.trim() : '';
+  if (cleanTitle) tTitleInput.value = cleanTitle;
   ticketModal.hidden = false;
-  titleInput.focus();
+  tTitleInput.focus();
+  if (cleanTitle.length >= 2) {
+    lookupTmdb(cleanTitle);
+  }
 }
 
 function closeTicketModal() {
   if (!ticketModal) return;
+  resetTmdbState();
   ticketModal.hidden = true;
   setTicketError('');
 }
@@ -1281,11 +1537,68 @@ function renderAdminTickets() {
 ticketModalClose.addEventListener('click', closeTicketModal);
 ticketCancel.addEventListener('click', closeTicketModal);
 ticketModal.addEventListener('click', function (e) {
-  if (e.target === ticketModal) closeTicketModal();
+  if (e.target === ticketModal) {
+    closeTicketModal();
+    return;
+  }
+  if (tmdbAutocomplete && !tmdbAutocomplete.contains(e.target) && tmdbState.dropdownOpen) {
+    closeTmdbDropdown();
+  }
 });
 document.addEventListener('keydown', function (e) {
-  if (e.key === 'Escape' && !ticketModal.hidden) closeTicketModal();
+  if (e.key === 'Escape' && !ticketModal.hidden) {
+    if (tmdbState.dropdownOpen) {
+      e.preventDefault();
+      closeTmdbDropdown();
+      return;
+    }
+    closeTicketModal();
+  }
 });
+
+tTitleInput.addEventListener('input', function () {
+  clearTimeout(tmdbState.timer);
+  var q = tTitleInput.value.trim();
+  if (q.length < 2) {
+    lookupTmdb(q);
+    return;
+  }
+  tmdbState.timer = setTimeout(function () {
+    lookupTmdb(tTitleInput.value);
+  }, 380);
+});
+
+tmdbSearchBtn.addEventListener('click', function () {
+  clearTimeout(tmdbState.timer);
+  var q = tTitleInput.value.trim();
+  if (!q) {
+    setTmdbStatus('Enter a movie title first.', 'error');
+    tTitleInput.focus();
+    return;
+  }
+  if (tmdbState.matches.length && tmdbState.lastQuery === q.toLowerCase()) {
+    if (tmdbState.dropdownOpen) closeTmdbDropdown();
+    else openTmdbDropdown();
+    return;
+  }
+  lookupTmdb(q);
+});
+
+tmdbResultsEl.addEventListener('click', function (e) {
+  var btn = e.target.closest('.tmdb-result');
+  if (!btn) return;
+  var tmdbId = Number(btn.dataset.tmdbId);
+  if (tmdbId) selectTmdbMatch(tmdbId);
+});
+
+tmdbResultsEl.addEventListener('error', function (e) {
+  if (e.target.tagName !== 'IMG') return;
+  var placeholder = document.createElement('span');
+  placeholder.className = 'tmdb-result-placeholder';
+  placeholder.setAttribute('aria-hidden', 'true');
+  placeholder.textContent = 'Film';
+  e.target.replaceWith(placeholder);
+}, true);
 
 ticketForm.addEventListener('submit', function (e) {
   e.preventDefault();
@@ -1575,6 +1888,17 @@ catalogSort.addEventListener('change', function () {
   syncCatalogUrl();
   render();
 });
+
+if (toolbarRequestBtn) {
+  toolbarRequestBtn.addEventListener('click', function () {
+    openTicketModal(catalogQuery.trim());
+  });
+}
+if (searchRequestBtn) {
+  searchRequestBtn.addEventListener('click', function () {
+    openTicketModal(catalogQuery.trim());
+  });
+}
 
 adminMovieList.addEventListener('click', function (e) {
   var item = e.target.closest('.admin-item');
@@ -1954,6 +2278,7 @@ function render() {
     intro.hidden = true;
     catalogToolbar.hidden = true;
     grid.hidden = true;
+    if (searchRequestBar) searchRequestBar.hidden = true;
     pager.hidden = true;
     adminPanel.hidden = false;
     renderAdminPanel();
@@ -1963,6 +2288,7 @@ function render() {
   adminPanel.hidden = true;
   intro.hidden = false;
   grid.hidden = false;
+  if (searchRequestBar) searchRequestBar.hidden = true;
 
   var titles = {
     films: 'Films',
@@ -2035,7 +2361,7 @@ function render() {
         (hasCatalogMatch
           ? ' Matching films exist in <a href="#films">Films</a>, or you can still request a missing movie below.'
           : ' Can\'t find the movie you are looking for? Submit a movie ticket with its details so an admin can review and add it.') +
-        '<div class="empty-actions"><button type="button" class="btn-ticket" id="openTicketModalBtn">Submit a movie ticket</button></div>';
+        '<div class="empty-actions"><button type="button" class="btn-ticket" id="openTicketModalBtn">Request movie</button></div>';
     } else if (view === 'recommendations') {
       msg = '<strong>No recommendations yet</strong>Go to <a href="#watched">Watched</a> (or mark films as watched on <a href="#films">Films</a>) and press <strong>Like</strong> or <strong>Dislike</strong> so we can learn your taste.';
     } else {
@@ -2059,6 +2385,9 @@ function render() {
       '<span class="pn">Page ' + page + ' of ' + pages.toLocaleString() + '</span>' +
       '<button class="pg" type="button" data-dir="1" aria-label="Next page"' + (page >= pages ? ' disabled' : '') + '>Next →</button>';
     pager.hidden = false;
+  }
+  if (searchRequestBar) {
+    searchRequestBar.hidden = !(hasQuery && !catalogToolbar.hidden && slice.length > 0);
   }
   updateStates();
 }

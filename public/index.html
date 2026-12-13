@@ -79,8 +79,13 @@
           </select>
         </div>
         <span class="catalog-match" id="catalogSearchCount" hidden></span>
+        <button type="button" class="btn-ghost catalog-request-btn" id="toolbarRequestBtn">+ Request movie</button>
       </div>
       <section class="grid" id="grid" aria-label="Films"></section>
+      <div class="search-request-bar" id="searchRequestBar" hidden>
+        <span class="search-request-text">Didn't find the movie you're looking for?</span>
+        <button type="button" class="btn-ticket" id="searchRequestBtn">Request movie</button>
+      </div>
       <nav class="pager" id="pager" aria-label="Pagination" hidden></nav>
 
       <section class="admin-panel" id="adminPanel" hidden aria-label="Admin Dashboard">
@@ -184,14 +189,21 @@
       <div class="modal-head">
         <div>
           <h2 id="ticketModalTitle">Submit a Movie Ticket</h2>
-          <p class="admin-card-sub">Tell us about the movie you are looking for. Your request goes to the admin inbox.</p>
+          <p class="admin-card-sub">Write the movie name below, choose "Autofill with TMDB" and pick from the matches, or enter details manually.</p>
         </div>
         <button type="button" class="modal-close" id="ticketModalClose" aria-label="Close modal">×</button>
       </div>
       <form id="ticketForm" novalidate>
         <div class="field">
           <label for="tTitle">Movie Title *</label>
-          <input id="tTitle" name="title" type="text" required placeholder="e.g. Spirited Away">
+          <div class="tmdb-autocomplete" id="tmdbAutocomplete">
+            <div class="ticket-title-row">
+              <input id="tTitle" name="title" type="text" required autocomplete="off" aria-autocomplete="list" aria-controls="tmdbResults" aria-expanded="false" placeholder="e.g. Spirited Away">
+              <button type="button" class="btn-ghost tmdb-search-btn" id="tmdbSearchBtn">Autofill with TMDB</button>
+            </div>
+            <div class="tmdb-results" id="tmdbResults" role="listbox" aria-label="TMDB movie matches" hidden></div>
+          </div>
+          <div class="tmdb-status" id="tmdbStatus" role="status" aria-live="polite" hidden></div>
         </div>
         <div class="field-row">
           <div class="field">

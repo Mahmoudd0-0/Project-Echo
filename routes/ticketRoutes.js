@@ -6,10 +6,42 @@ const MovieTicket = require("../models/MovieTicket");
 const { requireAuth, requireAdmin } = require("../middleware/auth");
 const { invalidateModelCache } = require("../services/recommender");
 const { buildMoviePayload } = require("../utils/movieFields");
+const { searchMovies, getMovieDetails } = require("../services/tmdb");
 
 router.use(requireAuth);
 
 const STATUS_ORDER = { pending: 0, approved: 1, rejected: 2 };
+
+// Search TMDB by movie title and return top matches plus full details for the best match
+router.get("/tmdb/search", async (req, res) => {
+    try {
+        const query = typeof req.query.q === "string" ? req.query.q.trim() : "";
+        if (!query) {
+            return res.status(400).json({ message: "A movie title query is required." });
+        }
+        if (query.length > 200) {
+            return res.status(400).json({ message: "Search query is too long." });
+        }
+        const data = await searchMovies(query);
+        res.json(data);
+    } catch (error) {
+        res.status(error.statusCode || 502).json({
+            message: error.message || "Could not search TMDB right now."
+        });
+    }
+});
+
+// Fetch full TMDB metadata for a specific movie selection
+router.get("/tmdb/movie/:tmdbId", async (req, res) => {
+    try {
+        const details = await getMovieDetails(req.params.tmdbId);
+        res.json({ details });
+    } catch (error) {
+        res.status(error.statusCode || 502).json({
+            message: error.message || "Could not load movie details from TMDB."
+        });
+    }
+});
 
 function applyTicketMovieFields(ticket, payload) {
     ticket.title = payload.title;

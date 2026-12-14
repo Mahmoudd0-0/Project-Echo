@@ -2654,6 +2654,12 @@ grid.addEventListener('error', function (e) {
 }, true);
 
 /* ---------- Gemini chatbot ---------- */
+var CHAT_GREETING = 'Which movie would you like to chat about? I can help with plots, cast, trivia, or recommendations.';
+
+function chatGreetingMessage() {
+  return { role: 'model', text: CHAT_GREETING };
+}
+
 function setChatError(msg) {
   if (msg) {
     chatError.textContent = msg;
@@ -2665,7 +2671,8 @@ function setChatError(msg) {
 }
 
 function updateChatControls() {
-  chatClearBtn.hidden = chatHistory.length === 0;
+  var hasUserMessages = chatHistory.some(function (msg) { return msg.role === 'user'; });
+  chatClearBtn.hidden = !hasUserMessages;
   chatClearBtn.disabled = chatBusy;
   chatInput.disabled = false;
   chatSendBtn.disabled = chatBusy;
@@ -2673,7 +2680,7 @@ function updateChatControls() {
 
 function renderChatMessages() {
   if (!chatHistory.length && !chatBusy) {
-    chatMessages.innerHTML = '<div class="chat-empty">Ask anything — just type your question below.</div>';
+    chatMessages.innerHTML = '<div class="chat-bubble model">' + esc(CHAT_GREETING) + '</div>';
     return;
   }
 
@@ -2692,6 +2699,7 @@ function renderChatMessages() {
 function openChatPopup() {
   chatBusy = false;
   setChatError('');
+  if (!chatHistory.length) chatHistory.push(chatGreetingMessage());
   chatPopup.hidden = false;
   if (chatFab) chatFab.hidden = true;
   updateChatControls();
@@ -2770,7 +2778,7 @@ document.addEventListener('keydown', function (e) {
 });
 chatClearBtn.addEventListener('click', function () {
   if (chatBusy) return;
-  chatHistory = [];
+  chatHistory = [chatGreetingMessage()];
   chatInteractionId = null;
   setChatError('');
   updateChatControls();

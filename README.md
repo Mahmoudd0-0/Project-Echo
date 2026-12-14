@@ -17,7 +17,7 @@ Project Echo is a full-stack movie discovery, watchlist management, and AI-assis
 - **Shareable Links & URL State:** Search, sort, and open movie details are reflected in the URL (`?q=...&sort=rating-desc`, `#movie/<id>`), so views can be bookmarked and shared; browser back/forward and Escape close the modal correctly, with focus trapped inside it.
 - **Personalized Recommendations:** Content-based similarity engine (`services/recommender.js`) analyzing genres, directors, keywords, and plot overviews from liked/disliked films to generate match percentages and explanations.
 - **Movie Request Tickets & Admin Inbox:** Users can submit tickets for missing films; administrators can review, inline-edit, approve (publishing directly to the catalog), or reject tickets, as well as add, edit, or delete catalog films.
-- **Project Echo AI Chatbot:** Conversational assistant powered by Google Gemini (`@google/genai`) supporting multi-turn movie and general queries.
+- **Project Echo AI Chatbot:** Gemini-powered (`@google/genai`) movie assistant that opens by asking which film you want to discuss, supports multi-turn conversations, and politely steers off-topic questions back to movies.
 - **Fast by Default:** Brotli/gzip response compression, a slim catalog API payload (only fields the UI renders), conditional `ETag` revalidation, lazy/async poster loading, and reduced-motion support.
 
 ---

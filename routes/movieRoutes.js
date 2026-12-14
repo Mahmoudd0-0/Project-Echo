@@ -11,8 +11,11 @@ const {
     PUBLIC_MOVIE_SELECT,
     pickPublicMovie
 } = require("../utils/movieFields");
+const { registerTmdbRoutes } = require("../utils/tmdbRoutes");
 
 router.use(requireAuth);
+
+registerTmdbRoutes(router, requireAdmin);
 
 function buildUserSets(user) {
     return {
